@@ -130,14 +130,20 @@ check('it launches the official dsh web on the requested port',
   launch.includes('web --port 3085 --no-open'), launch)
 check('it detaches with nohup and no service manager',
   launch.includes('nohup') && !launch.includes('systemctl'), launch)
-check('it finds dsh on PATH or in ~/.npm-global',
-  launch.includes('command -v dsh') && launch.includes('.npm-global/bin/dsh'), launch)
+check('dsh discovery covers the ssh PATH, the nvm tree, and ~/.npm-global',
+  launch.includes('command -v dsh') && launch.includes('-maxdepth 3 -name dsh')
+    && launch.includes('.npm-global/bin/dsh'), launch)
+check('the nvm dsh lookup only runs when the ssh PATH has no dsh',
+  launch.indexOf('command -v dsh') < launch.indexOf('-name dsh')
+    && launch.indexOf('-name dsh') < launch.indexOf('.npm-global/bin/dsh'), launch)
 check('it reports a missing dsh instead of failing silently',
   launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
 check('node discovery is nvm-first, newest wins',
-  launch.includes('.nvm/versions/node/*/bin/node') && launch.includes('sort -V | tail -1'), launch)
+  launch.includes('-maxdepth 3 -name node') && launch.includes('sort -V | tail -1'), launch)
 check('the system node is only the fallback, not the source',
-  launch.indexOf('.nvm/versions/node') < launch.indexOf('command -v node'), launch)
+  launch.indexOf('-name node') < launch.indexOf('command -v node'), launch)
+check('nvm lookups use find, never a shell glob (zsh-safe)',
+  !launch.includes('versions/node/*'), launch)
 check('it refuses to launch under a node older than 20',
   launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'), launch)
 check('it launches dsh through the chosen node explicitly, never the shebang',

@@ -38,7 +38,6 @@ dsh plugin --profile web add <本仓库地址或本地路径>
 **远端（每台主机一次）：**
 
 ```bash
-# 1. 官方 dsh（部署与官方完全一致；npm prefix 无写权限时用用户级 prefix）
 # 1. 官方 dsh（部署与官方完全一致；用 nvm 的 node 安装，npm prefix 无写权限时用用户级 prefix）
 ~/.nvm/versions/node/v24.20.0/bin/npm config set prefix ~/.npm-global \
   && ~/.nvm/versions/node/v24.20.0/bin/npm install -g @deepseek-ai/dsh
@@ -47,10 +46,16 @@ dsh plugin --profile web add <本仓库地址或本地路径>
 > **node 选择是 nvm 优先的**：nohup 启动脚本总是取 `~/.nvm` 里最新的 node 运行 dsh
 > （非交互 ssh 的 PATH 里常见过旧的系统 node），nvm 为空才退回系统 `node`，且低于
 > node 20 会拒绝启动并在状态条报错。dsh 通过选中的 node 显式启动，不经过 shebang。
+> **dsh 的查找同样覆盖 nvm**：按 非交互 PATH → `~/.nvm` 里最新 → `~/.npm-global/bin/dsh`
+> 的顺序找，所以直接用 nvm 的 npm 默认 prefix `npm install -g @deepseek-ai/dsh`
+> （装进 `~/.nvm/versions/node/<版本>/bin/`）也可以，不强制 `~/.npm-global`。
+> 引导脚本是 POSIX sh 且不使用 shell 通配（nvm 查找走 `find`），登录 shell 是
+> bash / zsh / dash 均已实测等价，也不依赖远端任何 shell 初始化文件。
 
 # 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
-mkdir -p ~/.dsh-remote-ssh && cd ~/.dsh-remote-ssh \
-  && curl -fsSL <tarball 或 git clone 本仓库> .
+git clone <本仓库地址> ~/.dsh-remote-ssh
+#（克隆目标就是 ~/.dsh-remote-ssh 本身；用 tarball 则解压到该目录。
+#  注意：下面的符号链接必须指向含 package.json 的那一层，别多套一层目录）
 mkdir -p ~/.dsh/profiles/web ~/.dsh/profiles/node_modules
 ln -sfn ~/.dsh-remote-ssh ~/.dsh/profiles/node_modules/dsh-remote-ssh
 cat > ~/.dsh/profiles/web/package.json <<'EOF'

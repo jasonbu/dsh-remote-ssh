@@ -42,8 +42,8 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/client-smoke.mjs",
-    "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs",
+    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/client-smoke.mjs",
+    "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs",
     "test:client": "node .verify/client-smoke.mjs"
   },
   "devDependencies": {
