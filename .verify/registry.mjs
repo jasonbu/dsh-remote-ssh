@@ -108,6 +108,20 @@ const manualState = tunnels.state(edited.find(row => row.name === 'Manual').id)
 check('a manual host reports a resting tunnel state',
   manualState !== undefined && manualState.desired === false && manualState.alive === false)
 
+// An explicit stop closes the one-shot bootstrap window, so the next explicit
+// start retries the remote launch — the documented contract. Without the reset,
+// a bootstrap that failed while dsh was not yet installed on the remote stays
+// failed across every later start ("remote has no dsh on PATH" forever).
+const retryRegistry = new Registry(join(dir, 'retry.json'))
+retryRegistry.upsert({ name: 'R', ssh: { alias: 'r' } })
+const retryTunnels = new TunnelManager(retryRegistry)
+const retryHost = retryRegistry.read()[0]
+const retryRecord = retryTunnels.ensure(retryHost)
+retryRecord.bootstrapped = true
+retryTunnels.stop(retryHost.id)
+check('an explicit stop resets the one-shot bootstrap window',
+  retryRecord.bootstrapped === false && retryRecord.desired === false)
+
 // ── 4. The remote launch command ────────────────────────────────────────────
 console.log('')
 console.log('4. remote launch command')
