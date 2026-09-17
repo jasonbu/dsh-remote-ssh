@@ -1,0 +1,172 @@
+/**
+ * Host-half tests for the registry v2 ssh block, the tunnel manager's public
+ * surface, the remote launch command, and the peer detail grouping.
+ *
+ * Not shipped (`files` in package.json omits this directory).
+ *
+ * Usage:
+ *   npm run test:host
+ */
+
+const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+const { tmpdir } = await import('node:os')
+const { join } = await import('node:path')
+
+const {
+  Registry, TunnelManager, normalizeSsh, portOr, remoteLaunchCommand,
+  collectFleetDetail, DEFAULT_REMOTE_PORT, LOCAL_PORT_RANGE,
+} = await import('../lib/index.js')
+
+const failures = []
+const check = (label, condition, detail) => {
+  if (condition) {
+    console.log(`  ok   ${label}`)
+  } else {
+    failures.push(label)
+    console.log(`  FAIL ${label}${detail === undefined ? '' : ` -- ${detail}`}`)
+  }
+}
+const throws = async (label, fn, needle) => {
+  try {
+    await fn()
+    check(label, false, 'did not throw')
+  } catch (error) {
+    check(label, String(error?.message ?? error).includes(needle), String(error?.message ?? error))
+  }
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'dsh-remote-ssh-'))
+
+// ── 1. normalizeSsh / portOr ────────────────────────────────────────────────
+console.log('1. ssh block normalization')
+check('absent ssh means a manual host', normalizeSsh(undefined) === undefined)
+check('null ssh means a manual host', normalizeSsh(null) === undefined)
+check('an empty alias means a manual host', normalizeSsh({ alias: '  ' }) === undefined)
+check('an alias alone gets the default ports', JSON.stringify(normalizeSsh({ alias: 'GPU01' }))
+  === JSON.stringify({ alias: 'GPU01', remotePort: DEFAULT_REMOTE_PORT, localPort: 0 }),
+  JSON.stringify(normalizeSsh({ alias: 'GPU01' })))
+check('explicit ports survive', normalizeSsh({ alias: 'a', remotePort: 4000, localPort: 3105 })?.localPort === 3105)
+await throws('a non-integer port is rejected', () => normalizeSsh({ alias: 'a', remotePort: 'x' }), 'port')
+await throws('an out-of-range port is rejected', () => normalizeSsh({ alias: 'a', localPort: 70000 }), 'port')
+await throws('an alias with whitespace is rejected', () => normalizeSsh({ alias: 'a b' }), 'whitespace')
+check('portOr falls back', portOr(undefined, 3080) === 3080 && portOr('3101', 3080) === 3101)
+
+// ── 2. Registry v2 ─────────────────────────────────────────────────────────
+console.log('')
+console.log('2. registry v2')
+const file = join(dir, 'registry.json')
+const registry = new Registry(file)
+check('a fresh registry is empty', registry.read().length === 0)
+
+let hosts = registry.upsert({ name: 'Manual', url: 'http://127.0.0.1:3081' })
+check('a manual host keeps its url', hosts[0].url === 'http://127.0.0.1:3081' && hosts[0].ssh === undefined)
+
+hosts = registry.upsert({ name: 'GPU01', ssh: { alias: 'GPU01' } })
+const gpu = hosts.find(row => row.name === 'GPU01')
+check('an ssh host derives its url from the assigned local port',
+  gpu.ssh.localPort === LOCAL_PORT_RANGE.first && gpu.url === `http://127.0.0.1:${LOCAL_PORT_RANGE.first}`,
+  JSON.stringify(gpu))
+check('the assigned port is the first free one in the range', gpu.ssh.remotePort === DEFAULT_REMOTE_PORT)
+
+hosts = registry.upsert({ name: 'GPU02', ssh: { alias: 'GPU02' } })
+const gpu2 = hosts.find(row => row.name === 'GPU02')
+check('the next ssh host gets the next free local port',
+  gpu2.ssh.localPort === LOCAL_PORT_RANGE.first + 1, JSON.stringify(gpu2.ssh))
+
+await throws('a colliding local port is rejected',
+  () => registry.upsert({ name: 'Clash', ssh: { alias: 'c', localPort: gpu.ssh.localPort } }),
+  'already used')
+
+const edited = registry.upsert({ id: gpu.id, name: 'GPU01-renamed', ssh: { alias: 'GPU01', remotePort: 4001 } })
+const stillFirst = edited.find(row => row.id === gpu.id)
+check('editing a host keeps its local port',
+  stillFirst.ssh.localPort === LOCAL_PORT_RANGE.first && stillFirst.ssh.remotePort === 4001
+  && stillFirst.name === 'GPU01-renamed', JSON.stringify(stillFirst))
+
+check('remove deletes the row', registry.remove(gpu2.id).some(row => row.id === gpu2.id) === false)
+
+// A v1 file (upstream dsh-remote-dsh, no ssh blocks) reads back as manual hosts.
+const v1File = join(dir, 'v1.json')
+writeFileSync(v1File, JSON.stringify({
+  version: 1,
+  hosts: [{ id: 'legacy', name: 'legacy-host', url: 'http://127.0.0.1:3082' }],
+}))
+const legacy = new Registry(v1File).read()
+check('a v1 registry reads back as manual hosts',
+  legacy.length === 1 && legacy[0].ssh === undefined && legacy[0].url === 'http://127.0.0.1:3082')
+
+// ── 3. Tunnel manager public surface ────────────────────────────────────────
+console.log('')
+console.log('3. tunnel manager')
+const tunnels = new TunnelManager(registry)
+check('an unknown host has no tunnel state', tunnels.state('nope') === undefined)
+await throws('starting an unknown host throws', () => tunnels.start('nope'), 'unknown host')
+const manualHost = edited.find(row => row.name === 'Manual')
+await throws('starting a manual host throws (nothing to manage)',
+  () => tunnels.start(manualHost.id), 'no ssh')
+const manualState = tunnels.state(edited.find(row => row.name === 'Manual').id)
+check('a manual host reports a resting tunnel state',
+  manualState !== undefined && manualState.desired === false && manualState.alive === false)
+
+// ── 4. The remote launch command ────────────────────────────────────────────
+console.log('')
+console.log('4. remote launch command')
+const launch = remoteLaunchCommand(3085)
+check('it launches the official dsh web on the requested port',
+  launch.includes('web --port 3085 --no-open'), launch)
+check('it detaches with nohup and no service manager',
+  launch.includes('nohup') && !launch.includes('systemctl'), launch)
+check('it finds dsh on PATH or in ~/.npm-global',
+  launch.includes('command -v dsh') && launch.includes('.npm-global/bin/dsh'), launch)
+check('it reports a missing dsh instead of failing silently',
+  launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
+
+// ── 5. Peer detail grouping ─────────────────────────────────────────────────
+console.log('')
+console.log('5. peer detail grouping')
+const rows = new Map([
+  ['s1', { id: 's1', title: 'review diff', cwd: '/w/code-repo-all', running: true, blank: false, ageMs: 5 }],
+  ['s2', { id: 's2', title: '修复登录', cwd: '/w/code-repo-all', running: false, blank: false, ageMs: 9 }],
+  ['s3', { id: 's3', title: '未登记', cwd: '/tmp/other', running: false, blank: false, ageMs: 7 }],
+  ['s4', { id: 's4', title: '另一台', cwd: '/w/empty-ws', running: false, blank: false, ageMs: 3 }],
+])
+const workspaceRegistry = {
+  list: () => [
+    { id: 'w1', path: '/w/code-repo-all', title: 'code-repo-all', sessionIds: ['s2', 's1'] },
+    { id: 'w2', path: '/w/empty-ws', title: 'never-used', sessionIds: [] },
+    { id: 'w3', path: '/w/nothing', title: 'no-sessions-here', sessionIds: ['s-missing'] },
+  ],
+}
+const detail = await collectFleetDetail({ get: name => (name === 'workspaceRegistry' ? workspaceRegistry : undefined) }, rows)
+check('sessions group under the workspace whose path equals their cwd',
+  detail.workspaces.some(ws => ws.title === 'code-repo-all'
+    && ws.sessions.map(s => s.id).join(',') === 's2,s1'), JSON.stringify(detail.workspaces))
+check('the workspace order is the registry order, not the controller order',
+  detail.workspaces[0]?.id === 'w1', JSON.stringify(detail.workspaces.map(ws => ws.id)))
+check('a workspace whose only sessionIds entry is gone is omitted',
+  !detail.workspaces.some(ws => ws.title === 'no-sessions-here'), JSON.stringify(detail.workspaces.map(ws => ws.title)))
+check('a session matching a workspace by cwd rides along even when unaccounted',
+  detail.workspaces.some(ws => ws.title === 'never-used' && ws.sessions.map(x => x.id).join(',') === 's4'),
+  JSON.stringify(detail.workspaces))
+check('sessions outside every workspace group by cwd',
+  detail.ungrouped.length === 1 && detail.ungrouped[0].cwd === '/tmp/other'
+  && detail.ungrouped[0].sessions[0].id === 's3', JSON.stringify(detail.ungrouped))
+check('titles ride through for the fused sidebar',
+  detail.workspaces[0].sessions.some(s => s.title === '修复登录'))
+
+const noRegistry = await collectFleetDetail({ get: () => undefined }, rows)
+check('a composition without the workspace registry reports everything ungrouped',
+  noRegistry.workspaces.length === 0 && noRegistry.ungrouped.length === 3, JSON.stringify(noRegistry.ungrouped.map(g => g.cwd)))
+
+const brokenRegistry = await collectFleetDetail({ get: () => ({ list: () => { throw new Error('boom') } }) }, rows)
+check('a failing registry read degrades to ungrouped, never throws',
+  brokenRegistry.workspaces.length === 0 && brokenRegistry.ungrouped.length === 3)
+
+console.log('')
+rmSync(dir, { recursive: true, force: true })
+if (failures.length > 0) {
+  console.error(`${failures.length} check(s) failed:`)
+  for (const failure of failures) console.error(`  - ${failure}`)
+  process.exit(1)
+}
+console.log('all registry checks passed')

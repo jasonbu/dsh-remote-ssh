@@ -91,7 +91,7 @@ console.log('1. bundle registration')
 await import(pathToFileURL(join(process.cwd(), 'lib/client.js')).href)
 check('exactly one __ModuleLoader__.load call', registrations.length === 1, `got ${registrations.length}`)
 const registration = registrations[0]
-check('id is the package name', registration?.id === 'dsh-remote-dsh', String(registration?.id))
+check('id is the package name', registration?.id === 'dsh-remote-ssh', String(registration?.id))
 check('factory is a function', typeof registration?.factory === 'function')
 
 // ── 2. Materialize exports with the platform-singleton require ──────────────
@@ -135,11 +135,21 @@ const ctx = {
   slots: {
     inject(name, callback) {
       injected.set(name, callback)
-      return () => {}
+      // The real slots service invokes the callback when the seat is live
+      // (official packages inject the same seat repeatedly), and the
+      // callback's return value is that injection's disposer.
+      const dispose = callback()
+      return typeof dispose === 'function' ? dispose : () => {}
     },
     register(options, component) {
-      registered.push({ options, component })
-      return () => {}
+      const entry = { options, component }
+      registered.push(entry)
+      // The real register's disposer removes the entry from the seat; the
+      // diffing assertions below depend on that exact semantics.
+      return () => {
+        const at = registered.indexOf(entry)
+        if (at !== -1) registered.splice(at, 1)
+      }
     },
   },
   get(name) {
@@ -164,7 +174,7 @@ check('stylesheet keeps the brand row first',
 check('stylesheet is scoped to the sidebar anchor only',
   sidebarCss.split('}').filter(rule => rule !== '').every(rule => rule.startsWith('[data-slot="sidebar"]')), sidebarCss)
 check('style tag is tagged for DOM inspection',
-  injectedStyles[0]?.attributes['data-dsh-remote-dsh'] === 'sidebar-seam')
+  injectedStyles[0]?.attributes['data-dsh-remote-ssh'] === 'sidebar-seam')
 // The count cluster only reaches the row's trailing edge if the shell's glyph
 // span stops being a box for our row: without this the chip is laid out in front
 // of the label. `:has` on our own marker is what keeps other panels untouched.
@@ -207,25 +217,24 @@ check('the effect is labelled', effects.some(entry => String(entry.label).includ
 // carry one, so the rule has to ship in its own document-wide stylesheet.
 const dotCss = injectedStyles[1]?.textContent ?? ''
 check('the dot stylesheet is tagged separately from the sidebar rule',
-  injectedStyles[1]?.attributes['data-dsh-remote-dsh'] === 'status-dot')
+  injectedStyles[1]?.attributes['data-dsh-remote-ssh'] === 'status-dot')
 check('the dot stylesheet carries the chase keyframes',
-  dotCss.includes('@keyframes dsh-remote-dsh-chase'), dotCss)
+  dotCss.includes('@keyframes dsh-remote-ssh-chase'), dotCss)
 check('the chase holds four discrete brightness steps, as the sidebar does',
   dotCss.includes('0%,12.4%{opacity:1}') && dotCss.includes('12.5%,24.9%{opacity:.6}')
   && dotCss.includes('25%,37.4%{opacity:.35}') && dotCss.includes('37.5%,100%{opacity:.15}'), dotCss)
 check('the animated class is namespaced, not a bare generic name',
-  dotCss.includes('.dsh-remote-dsh-cell{'), dotCss)
+  dotCss.includes('.dsh-remote-ssh-cell{'), dotCss)
 
 check('injects sidebar.panellist', injected.has('sidebar.panellist'))
 check('injects main (required for the rail pair check)', injected.has('main'))
 check('injects shell.overlay (the takeover layer)', injected.has('shell.overlay'))
-for (const callback of injected.values()) callback()
 
 const rail = registered.find(row => row.options.name === 'sidebar.panellist')
 const main = registered.find(row => row.options.name === 'main')
 const overlay = registered.find(row => row.options.name === 'shell.overlay')
 check('registered exactly three slots', registered.length === 3, `got ${registered.length}`)
-check('rail row id is "remote-dsh"', rail?.options.id === 'remote-dsh', String(rail?.options.id))
+check('rail row id is "remote-ssh"', rail?.options.id === 'remote-ssh', String(rail?.options.id))
 check('rail row carries a label', typeof rail?.options.label === 'string' && rail.options.label !== '')
 check('main key === rail id', main?.options.key === rail?.options.id,
   `key=${String(main?.options.key)} id=${String(rail?.options.id)}`)
@@ -299,7 +308,7 @@ check('the chase draws the eight outer cells clockwise from the top-left',
 check('every cell is phased a step apart so the chase runs from mount',
   compact.includes('animation-delay:-1000ms') && compact.includes('animation-delay:-125ms'), compact.slice(-260))
 check('every cell carries the namespaced animation class',
-  (compact.match(/class="dsh-remote-dsh-cell"/gu) ?? []).length === 8)
+  (compact.match(/class="dsh-remote-ssh-cell"/gu) ?? []).length === 8)
 const compactUnread = render(exported.statusBadge({ running: 0, unread: 3, unreachable: 0 }, true))
 check('rail badge falls back to the done color when there is unread activity',
   compactUnread.includes('--dsw-alias-state-success-primary'), compactUnread)
@@ -507,7 +516,7 @@ check('...without disturbing the running count',
 check('...and without pretending a waiting session was answered',
   seenHtml.includes('等待你回答'), seenHtml)
 check('a host that was just viewed is recorded as seen',
-  Number(globalThis.window.localStorage.getItem('dsh-remote-dsh:last-seen:h1')) > 0)
+  Number(globalThis.window.localStorage.getItem('dsh-remote-ssh:last-seen:h1')) > 0)
 
 exported.statusStore.setViewing(null)
 exported.statusStore.set({ totals: { waiting: 0, running: 0, unread: 0, unreachable: 0 }, hosts: [], failed: false })
@@ -533,7 +542,7 @@ check('hidden workspace is not marked active', !inactiveHtml.includes('data-acti
 let activeHtml
 try {
   activeHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(exported.RemoteWorkspace, { usePanelInfo: panelInfo('remote-dsh'), onExit }),
+    React.createElement(exported.RemoteWorkspace, { usePanelInfo: panelInfo('remote-ssh'), onExit }),
   )
   check('workspace renders when selected', true)
 } catch (error) {
@@ -561,6 +570,197 @@ if (activeHtml !== undefined) {
     activeHtml.includes('--dsw-font-family')
     && /data-dsh-remote-workspace="[^"]*"[^>]*font-family/u.test(activeHtml), activeHtml.slice(0, 200))
 }
+
+// ── 4e. The fused sidebar rows (v6 peer detail) ─────────────────────────────
+console.log('')
+console.log('4e. fused sidebar rows')
+
+const detailHosts = [{
+  id: 'g1', name: 'GPU01', url: 'http://127.0.0.1:3100', reachable: true, peer: true,
+  waiting: 0, running: 0, unread: 0,
+  detail: {
+    workspaces: [{
+      id: 'w1', title: 'code-repo-all', path: '/home/e0438/code-repo-all',
+      sessions: [
+        { id: 's1', title: '修复登录', running: true, ageMs: 5000 },
+        { id: 's2', title: 'review diff', running: false, ageMs: 999999 },
+      ],
+    }],
+    ungrouped: [{
+      cwd: '/tmp/misc',
+      sessions: [{ id: 's3', title: '临时会话', running: false, ageMs: 999999 }],
+    }],
+  },
+}]
+const fused = exported.fusedRowsOf(detailHosts)
+check('one workspace row per peer workspace, labelled "title @ host"',
+  fused.rows.some(row => row.kind === 'workspace' && row.label === 'code-repo-all @ GPU01'),
+  JSON.stringify(fused.rows.map(row => row.label)))
+check('session rows land under their workspace with a stable row id',
+  fused.rows.some(row => row.kind === 'session' && row.rowId === 'remote-ssh:s:g1:s1' && row.label === '修复登录'))
+check('ungrouped sessions become pseudo workspace rows named by their directory',
+  fused.rows.some(row => row.kind === 'workspace' && row.title === 'misc' && row.label === 'misc @ GPU01'))
+check('every row is addressable by id',
+  fused.rowsById['remote-ssh:s:g1:s2'] !== undefined && fused.rowsById['remote-ssh:s:g1:s2'].sessionId === 's2')
+check('rows keep their host binding for the takeover target',
+  fused.rowsById['remote-ssh:s:g1:s1'].hostId === 'g1' && fused.rowsById['remote-ssh:w:g1:w1'].hostId === 'g1')
+
+// Session rows are capped per workspace, with a "more" row pointing at the rest.
+const bigWorkspace = {
+  id: 'w9', title: 'big', path: '/p',
+  sessions: Array.from({ length: 9 }, (_, index) => ({
+    id: 'x' + String(index), title: 't' + String(index), running: false, ageMs: 999999,
+  })),
+}
+const capped = exported.fusedRowsOf([{
+  id: 'g2', name: 'H', url: 'http://127.0.0.1:3101', reachable: true, peer: true,
+  waiting: 0, running: 0, unread: 0, detail: { workspaces: [bigWorkspace], ungrouped: [] },
+}])
+check('session rows are capped per workspace',
+  capped.rows.filter(row => row.kind === 'session').length === 5,
+  String(capped.rows.filter(row => row.kind === 'session').length))
+check('the remainder is summarized in a "more" row',
+  capped.rows.some(row => row.kind === 'more' && row.label.includes('4')))
+
+// Unreachable or legacy peers contribute no rows — the fused sidebar is fed
+// only by live v6 peer detail.
+check('an unreachable peer contributes no fused rows',
+  exported.fusedRowsOf([{ id: 'g3', name: 'dead', url: 'u', reachable: false, peer: false }]).rows.length === 0)
+check('a reachable peer without detail (v3-v5) contributes no fused rows',
+  exported.fusedRowsOf([{ id: 'g4', name: 'legacy', url: 'u', reachable: true, peer: true }]).rows.length === 0)
+
+// A v6 payload through readPeer keeps the anonymous badge rows AND carries the
+// detail through, so one fetch feeds both the badge and the fused sidebar.
+peerBody = {
+  version: 6, available: true,
+  sessions: [{ running: true, ageMs: 5 }],
+  detail: { workspaces: [], ungrouped: [] },
+}
+const v6row = await exported.readPeer(peerRow, 30000)
+check('a v6 peer keeps the anonymous badge rows', v6row.running === 1 && v6row.peer === true, JSON.stringify(v6row))
+check('a v6 peer carries its workspace detail through', v6row.detail !== undefined, JSON.stringify(v6row))
+
+// ── 4f. The peer-side deep link (?rs-open=) ─────────────────────────────────
+console.log('')
+console.log('4f. peer deep link (?rs-open=)')
+
+// The stubbed window from section 1 has no location/history; the deep link
+// reads both, and every case below needs them under control.
+let replacedPaths = []
+globalThis.window.location = { search: '', pathname: '/' }
+globalThis.window.history = { replaceState: (_a, _b, path) => { replacedPaths.push(String(path)) } }
+globalThis.window.setTimeout = () => 0
+globalThis.window.clearTimeout = () => {}
+
+let openedIds = []
+const sessionsService = byId => ({
+  open: id => { openedIds.push(id) },
+  list: { subscribe: () => () => {}, getSnapshot: () => ({ byId }) },
+})
+
+exported.installDeepLink({ get: () => sessionsService({ s1: { id: 's1' } }) })
+check('without ?rs-open the listener opens nothing', openedIds.length === 0)
+
+globalThis.window.location = { search: '?rs-open=s9', pathname: '/x' }
+openedIds = []
+replacedPaths = []
+exported.installDeepLink({ get: () => sessionsService({ s9: { id: 's9' } }) })
+check('a session already in the list is opened immediately',
+  openedIds.length === 1 && openedIds[0] === 's9', JSON.stringify(openedIds))
+check('...and the parameter is scrubbed from the URL', replacedPaths.length === 1 && replacedPaths[0] === '/x',
+  JSON.stringify(replacedPaths))
+
+globalThis.window.location = { search: '?rs-open=s-later', pathname: '/' }
+openedIds = []
+let byId = {}
+let deepListeners = []
+exported.installDeepLink({
+  get: () => ({
+    open: id => { openedIds.push(id) },
+    list: {
+      subscribe: listener => { deepListeners.push(listener); return () => {} },
+      getSnapshot: () => ({ byId }),
+    },
+  }),
+})
+check('a session not yet listed waits for the store', openedIds.length === 0)
+byId = { 's-later': { id: 's-later' } }
+deepListeners.forEach(listener => listener())
+check('...and opens when the store delivers it',
+  openedIds.length === 1 && openedIds[0] === 's-later', JSON.stringify(openedIds))
+
+globalThis.window.location = { search: '?rs-open=ghost', pathname: '/' }
+openedIds = []
+exported.installDeepLink({ get: () => undefined })
+check('a composition without the sessions service is a no-op', openedIds.length === 0)
+globalThis.window.location = { search: '', pathname: '/' }
+
+// ── 4g. Peer-role apply registers no slots ──────────────────────────────────
+console.log('')
+console.log('4g. peer role apply')
+
+// A peer host is EMBEDDED by a controller: a rail row there would nest the
+// feature inside itself, so the marker must gate every slot registration —
+// and only the deep-link listener may register.
+globalThis.window.__DSH_REMOTE_SSH_ROLE__ = 'peer'
+const peerInjectedNames = []
+const peerCtx = {
+  slots: {
+    inject(name) { peerInjectedNames.push(name); return () => {} },
+    register() { return () => {} },
+  },
+  get: () => undefined,
+  effect(callback) { callback(); return () => {} },
+}
+exported.apply(peerCtx)
+check('peer role registers no sidebar/main/overlay slots', peerInjectedNames.length === 0,
+  JSON.stringify(peerInjectedNames))
+globalThis.window.__DSH_REMOTE_SSH_ROLE__ = undefined
+
+// ── 4h. Fused-row slot registration (diffing against the store) ─────────────
+console.log('')
+console.log('4h. fused-row registration')
+
+// The apply() effects from section 3 are still live, so driving the shared
+// store exercises the real registration path: rows appear as panellist+main
+// pairs, disappear when their peer data goes away, and re-register when a
+// label changes (the shell owns the label element, so a new title needs a new
+// registration — never a remount of unchanged rows).
+const before = registered.length
+exported.statusStore.setHosts(detailHosts)
+const fusedPanelRows = registered.filter(row => row.options.name === 'sidebar.panellist'
+  && String(row.options.id).startsWith('remote-ssh:'))
+const fusedMainRows = registered.filter(row => row.options.name === 'main'
+  && String(row.options.key).startsWith('remote-ssh:'))
+check('every fused row registers a panellist entry with its label',
+  fusedPanelRows.length === 5
+  && fusedPanelRows.some(row => row.options.label === 'code-repo-all @ GPU01')
+  && fusedPanelRows.some(row => row.options.label === '修复登录'),
+  JSON.stringify(fusedPanelRows.map(row => row.options.label)))
+check('every fused row registers its paired main key',
+  fusedMainRows.length === 5
+  && fusedPanelRows.every(row => fusedMainRows.some(main => main.options.key === row.options.id)))
+check('the fused icons are functions reading their row', fusedPanelRows.every(row => typeof row.component === 'function'))
+
+// A label change re-registers exactly that row; everything else stays put.
+const renamed = JSON.parse(JSON.stringify(detailHosts))
+renamed[0].detail.workspaces[0].title = 'code-repo-all-v2'
+const midCount = registered.length
+exported.statusStore.setHosts(renamed)
+const afterRename = registered.filter(row => row.options.name === 'sidebar.panellist'
+  && String(row.options.id).startsWith('remote-ssh:'))
+check('a renamed workspace re-registers under the new label',
+  afterRename.some(row => row.options.label === 'code-repo-all-v2 @ GPU01')
+  && !afterRename.some(row => row.options.label === 'code-repo-all @ GPU01'),
+  JSON.stringify(afterRename.map(row => row.options.label)))
+check('...while session rows keep their registration', registered.length === midCount,
+  `${registered.length} vs ${midCount}`)
+
+// Rows whose peer data disappears unregister; nothing throws.
+exported.statusStore.setHosts([])
+const remaining = registered.filter(row => String(row.options.id ?? row.options.key ?? '').startsWith('remote-ssh:'))
+check('clearing the store unregisters every fused row', remaining.length === 0,
+  JSON.stringify(remaining.map(row => row.options.id ?? row.options.key)))
 
 console.log('')
 console.log('5. teardown')
@@ -620,9 +820,17 @@ const until = async (predicate, ms = 4000) => {
 const container = dom.window.document.getElementById('app')
 const root = ReactDOMClient.createRoot(container)
 root.render(React.createElement(exported.RemoteWorkspace, {
-  usePanelInfo: selector => selector({ activePanelId: 'remote-dsh' }),
+  usePanelInfo: selector => selector({ activePanelId: 'remote-ssh' }),
   onExit: () => {},
 }))
+await tick()
+
+// The workspace reads hosts from the shared store (one fetch feeds the badge,
+// the fused rows, and the takeover), so the section's fetch stub reaches it
+// through the store, not through a private load.
+exported.statusStore.setHosts([{
+  id: HOST.id, name: HOST.name, url: HOST.url, reachable: true, peer: false,
+}])
 await tick()
 
 const tokenField = () => Array.from(container.querySelectorAll('input'))

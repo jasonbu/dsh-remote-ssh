@@ -1,12 +1,18 @@
-# dsh-remote-dsh bundle patch.
+# dsh-remote-ssh bundle patch.
 #
 # Inserted into the profile roster by `dsh plugin --profile web add` (the
 # `dsh.bundle.patch` declaration in package.json makes this package a bundle
-# layer). The Node half (exports ".") owns the remote-host registry and the
-# /api/remote-dsh route family; the `dsh.client` declaration in package.json
-# makes the browser half (exports "./client", served at
-# /plugins/dsh-remote-dsh/client.js) load in the Web GUI.
+# layer). The Node half (exports ".") owns the remote-host registry, the SSH
+# tunnel manager, and the `/api/remote-ssh` route family; the `dsh.client`
+# declaration in package.json makes the browser half (exports "./client",
+# served at /plugins/dsh-remote-ssh/client.js) load in the Web GUI.
+#
+# Roles (set `config.role`):
+#   - omitted / 'local': full local surface (registry, tunnels, fused sidebar).
+#   - 'peer': publish this host's state for a controller; suppress the rail
+#     row; keep only the ?rs-open= deep-link listener. `reportDetail: false`
+#     omits workspace/session titles from the peer payload.
 
 - insert:
-    - id: remote-dsh
-      name: 'dsh-remote-dsh'
+    - id: remote-ssh
+      name: 'dsh-remote-ssh'

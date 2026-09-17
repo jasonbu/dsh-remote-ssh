@@ -1,10 +1,10 @@
 {
-  "name": "dsh-remote-dsh",
-  "version": "0.1.2",
-  "description": "DeepSeek Harness plugin: a sidebar tab that takes over the whole page with another DSH instance's Web GUI, plus a remote session-state badge on the rail row. 在侧边栏顶部加一个「远程」标签，整页切到另一台主机上的 DSH。",
+  "name": "dsh-remote-ssh",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness plugin: fused remote workspaces in the local sidebar (code-repo-all @ GPU01), managed ssh -N -L tunnels with nohup remote bootstrap, whole-page takeover with session deep links, and a peer role reporting health / approvals / workspaces. 单插件双角色的远程 DSH 融合入口。",
   "type": "module",
   "license": "MIT",
-  "author": "hutao562",
+  "author": "hutao562 (upstream dsh-remote-dsh), fork",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hutao562/dsh-remote-dsh.git"
@@ -22,6 +22,11 @@
   "engines": {
     "node": ">=20"
   },
+  "allowScripts": {
+    "react": false,
+    "react-dom": false,
+    "jsdom": false
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -34,12 +39,11 @@
     "lib",
     "docs",
     "cordis.patch.yml",
-    "README.md",
-    "README.en.md"
+    "README.md"
   ],
   "scripts": {
-    "test": "node .verify/host-pending.mjs && node .verify/client-smoke.mjs",
-    "test:host": "node .verify/host-pending.mjs",
+    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/client-smoke.mjs",
+    "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs",
     "test:client": "node .verify/client-smoke.mjs"
   },
   "devDependencies": {
@@ -54,6 +58,8 @@
     "deepseek",
     "cordis",
     "remote",
+    "ssh",
+    "tunnel",
     "sidebar",
     "multi-host"
   ]

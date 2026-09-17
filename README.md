@@ -1,122 +1,175 @@
-# dsh-remote-dsh
+# dsh-remote-ssh
 
-[English](README.en.md) | 中文
+[English notes at the end](#english-notes) | 中文
 
-[![npm](https://img.shields.io/npm/v/dsh-remote-dsh?color=blue)](https://www.npmjs.com/package/dsh-remote-dsh)
-[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![topic](https://img.shields.io/badge/topic-dsh--plugin-blueviolet)](https://github.com/topics/dsh-plugin)
+[DeepSeek Harness](https://github.com/deepseek-ai) (DSH) 插件：**单包双角色的远程 DSH 融合入口**。
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin. It adds a **「远程」** row at the top of the sidebar; clicking it turns the **whole page** into another host's DSH Web GUI. The row also carries a session-state dot for that remote — **blue** while it is running something, **green** when activity arrived since you last looked.
+- **本地角色（controller）**：侧边栏出现「远程」入口，其下按 *`工作区名 @ 主机名`* 混排所有远端的工作区与会话（`code-repo-all @ GPU01`）；点击进入整页接管视图；管理 `ssh -N -L` 隧道（用户启停 + 活跃期间断线自动重连）；远端没跑 `dsh web` 时经 ssh 用 `nohup` 拉起。
+- **远端角色（peer）**：远端唯一的插件。向控制器上报健康、审批等待（琥珀点数据源）、工作区与会话列表，并处理 `?rs-open=` 会话深链。远端的 DSH 本身保持**官方原版**。
+
+Fork 自 [hutao562/dsh-remote-dsh](https://github.com/hutao562/dsh-remote-dsh)（上游保留了完整的取舍文档 `docs/`，深链、融合行、隧道管理为本 fork 新增）。
 
 ```
-┌────────────┬──────────────────────────────────┐
-│ DSH        │                                  │
-│ 🌐 远程 ●1  │                                  │
-│ ＋ 新会话   │      另一台主机上的 DSH           │
-│ 会话列表…   │      (整个页面都是它)             │
-└────────────┴──────────────────────────────────┘
+┌─ 你的浏览器（一个页面）───────────────────────────────────┐
+│  本地 dsh web                                              │
+│  ┌─ 侧边栏 ─────────────────────────────────────┐         │
+│  │ 🌐 远程 ●2                                    │         │
+│  │   code-repo-all @ GPU01      ← 工作区行（点击接管）      │
+│  │     修复登录 bug              ← 会话行（点击直达会话）   │
+│  │     review diff ···                                     │
+│  │   infra @ GPU02                                         │
+│  │   本地工作区…                                 │         │
+│  └───────────────────────────────────────────────┘         │
+└────────────┬───────────────────────────────────────────────┘
+             │ ssh -N -L 127.0.0.1:3100:127.0.0.1:3080 GPU01
+             │ （读你的 ~/.ssh/config：ProxyJump/ProxyCommand 自动生效）
+   GPU01: 官方 dsh web（本插件以 peer 角色运行其中，经 nohup 拉起）
 ```
-
-实际长这样。侧边栏顶部那一行 —— 蓝色胶囊就是远端的状态点(这里远端正跑着东西,数字是会话数):
-
-![本机侧边栏的「远程」行](https://raw.githubusercontent.com/hutao562/dsh-remote-dsh/main/docs/images/sidebar-row.png)
-
-点开之后,整个页面都变成远端那台机器的 DSH:顶栏是插件的(返回 / 主机 / 添加 / 设置 / 连通状态),下面是它的 GUI,连侧边栏都是它的:
-
-![整页切到远端的 DSH](https://raw.githubusercontent.com/hutao562/dsh-remote-dsh/main/docs/images/remote-takeover.png)
 
 ## 装
 
+**本地（控制器）：**
+
 ```bash
-dsh plugin --profile web add dsh-remote-dsh
+dsh plugin --profile web add <本仓库地址或本地路径>
+# 重启 dsh web
 ```
 
-**然后重启一次 DSH。** 想跟 main 分支的话,换成 `github:hutao562/dsh-remote-dsh` 也一样。
+**远端（每台主机一次）：**
+
+```bash
+# 1. 官方 dsh（部署与官方完全一致；npm prefix 无写权限时用用户级 prefix）
+npm config set prefix ~/.npm-global && npm install -g @deepseek-ai/dsh
+
+# 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
+mkdir -p ~/.dsh-remote-ssh && cd ~/.dsh-remote-ssh \
+  && curl -fsSL <tarball 或 git clone 本仓库> .
+mkdir -p ~/.dsh/profiles/web ~/.dsh/profiles/node_modules
+ln -sfn ~/.dsh-remote-ssh ~/.dsh/profiles/node_modules/dsh-remote-ssh
+cat > ~/.dsh/profiles/web/package.json <<'EOF'
+{
+  "name": "dsh-profile-web",
+  "private": true,
+  "dependencies": {},
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"], "patchReload": "live" } }
+}
+EOF
+cat > ~/.dsh/profiles/web/cordis.patch.yml <<'EOF'
+- insert:
+    - id: remote-ssh
+      name: 'dsh-remote-ssh'
+      config:
+        role: peer
+EOF
+```
+
+远端不需要再装别的：`dsh web` 由本地插件经 ssh + `nohup` 拉起（官方命令
+`dsh web --port 3080 --no-open`，日志在远端 `~/.dsh/remote-web.log`）。经 ssh 拉起的进程
+继承 `SSH_CONNECTION`，DSH 自身的 SSH 检测会自动关闭远端面向桌面的功能——上游
+`docs/remote-host-setup.md` 的五组 patch 在这个模式下基本不再需要。
 
 ## 用
 
-1. 在另一台主机上装好 DSH 并跑 `dsh web`(它会打印带 `?token=` 的 URL)。
-2. 把它映射到本机的**回环端口**:
-   ```bash
-   ssh -L 3081:127.0.0.1:3080 you@remote-host
-   ```
-3. 侧边栏点「远程」→「＋ 添加」→ 地址填 `http://127.0.0.1:3081`。
-4. 点「⚙」展开设置行,把远程 `dsh web` 打印的 **token** 粘进去 →「配对」。
+1. 本地侧边栏点「远程」→「＋ 添加」→ 填 **SSH 别名**（`~/.ssh/config` 里的 Host，支持
+   ProxyJump / ProxyCommand / cloudflared 链）。本地端口留空自动分配（3100–3199）。
+2. 首次连接：插件起隧道 → 探测远端端口 → 没有服务就 `nohup` 拉起 → 等就绪（状态条
+   从「连接中」变「已连通」，约 10–20 秒）。
+3. 首次配对：`ssh <别名> tail ~/.dsh/remote-web.log` 取 `?token=…` URL，粘进 ⚙ 设置行
+   →「配对」。cookie 30 天有效；远端重启后 cookie 仍在，只有过期才需要重新配对。
+4. 之后侧边栏出现 `工作区 @ 主机` 行与其下的会话行：
+   - 点**工作区行** → 整页切到该远端；
+   - 点**会话行** → 整页切到该远端并**直接打开那个会话**（`?rs-open=` 深链，由远端
+     peer 角色的 client 半面调 `ctx.sessions.open` 实现）；
+   - 状态点：琥珀=远端在等你回答（审批/提问/计划评审），蓝=运行中，绿=上次查看后有
+     新活动（打开即清零），灰=空闲。
+5. 隧道控制：⚙ 设置行里的「起隧道 / 停隧道」，或直接点某远端的行（这就是触发动作）。
+   隧道断线自动重连（1s→30s 退避）；**远端服务不会被自动复活**——远端上被人为停掉的
+   `dsh web` 只在下一次显式「起隧道」时拉起。
 
-之后只要 cookie 没过期(默认 30 天)就直接进。cookie 能扛远程重启;但 token 是每进程生成的,重新配对要用**当前这次**的。
+### 一条硬规则：远端必须是本地回环端口
 
-## 一条硬规则:必须是本地回环端口
+远程 DSH 的会话 cookie 是 `HttpOnly; SameSite=Strict`，跨站 iframe 连 index.html 都取不到
+（401）。本插件管理的隧道天然满足回环要求；手动登记的地址也必须是 `127.0.0.1:<端口>`
+（frp 用户请用 stcp/xtcp + visitor）。详见上游 [docs/why-loopback.md](docs/why-loopback.md)。
 
-远程 DSH 的会话 cookie 是 `HttpOnly; SameSite=Strict`,跨 site 的 iframe **连它的 index.html 都取不到**,直接 401:
+## 配置
 
-| 远程在浏览器里的地址 | 结果 |
-|---|---|
-| `http://127.0.0.1:<端口>`(ssh -L,或 frpc **stcp / xtcp + visitor**) | ✅ 可用 |
-| `https://remote.example.com`(frps http/tcp 公网域名) | ❌ 401 |
-| `http://100.x.y.z:3080`(Tailscale IP 直连) | ❌ 403 + 401 |
-
-**即使用 FRP,也要用 stcp/xtcp + frpc visitor 模式映射成本地回环端口。** 这样被控端一行配置都不用改。
-
-原因、推论,以及确实需要公网域名时的做法 → **[docs/why-loopback.md](docs/why-loopback.md)**
-
-## rail 上的状态点
-
-| 颜色 | 含义 | 何时消失 |
-|---|---|---|
-| **琥珀** | 远端有会话**卡在等你回答**(批准 / 提问 / 计划评审) | 在那边答完 |
-| **蓝** | 远端正跑着东西(含子代理) | 跑完 |
-| **绿** | 自你上次打开远程视图之后,**有会话跑完了一轮** | **打开远程即清零** |
-| **红** | 读不到(该远端没装 peer) | 恢复后 |
-
-配色和形状都取自远端侧边栏自己那套状态点 —— 蓝色就是会话列表里那个 **8 格追逐动画**,不是另画一个圆点。
-
-展开时,状态是行**最右端**的计数胶囊(点 + 数字),和会话行的时间戳在同一条竖线上;侧边栏收起成 rail 时没有文字的位置,点就挂在图标右上角,计数留给 tooltip。
-
-行上的「远程」两个字由外壳渲染,插件隔着 `:has()` 只定三样 —— UI 字族、14px、字重 500 —— 让它和「新会话」(14/500) 一个腔调,而不是像段正文。`order: 1` 把胶囊排到文字之后,所以文字回到文字列、胶囊落到行尾。
-
-琥珀是唯一一个"看一眼不会消失"的状态 —— 它是阻塞,不是通知。点进远程视图就能看到那边弹出的批准框或提问,答完即灭。
-
-绿点按**会话**计数:一个会话即便既被提示过、又刚跑完,也只算一个。
-
-要让状态点工作,**被控端也要装本插件并以 `peer` 角色运行**。它只发布匿名计数(没有会话 id、标题或内容),而且**不需要任何凭据** —— 这是它相比"本地保存 token"的关键优势。
-
-角色配置、为什么不比时钟、以及唯一一处围栏放宽的范围 → **[docs/peer-status-badge.md](docs/peer-status-badge.md)**
-
-## 被控端还要做的配置
-
-被远程访问的机器很容易被 DSH 判定成"本机工作站",于是几处面向**它自己桌面**的功能会打开:文件夹对话框弹在它的屏幕上、Open In 在它那边启动程序、每次启动在它桌面弹一个浏览器……这些都得在被控端关掉,否则你只会对着白屏和 401 猜。
-
-一份可直接抄的清单(五组配置,附原因和验证方法)→ **[docs/remote-host-setup.md](docs/remote-host-setup.md)**
-
-## 文件
-
-| | |
-|---|---|
-| `lib/index.js` | Node 半面:主机注册表、`/api/remote-dsh` 路由、回环围栏、存活探测 |
-| `lib/client.js` | 浏览器半面:手写 `__ModuleLoader__` bundle,注册三个官方 slot |
-| `cordis.patch.yml` | bundle 层插入行(走 `dsh plugin add` 时生效) |
-| `docs/` | 上面链接的深度说明 |
-| `.verify/host-pending.mjs` | Node 半面自检:`pending` 的记账与归因 |
-| `.verify/client-smoke.mjs` | 浏览器半面冒烟测试 |
-
-**没有构建步骤** —— `lib/` 就是源码,改完即生效。
-
-## 开发
-
-```bash
-npm install
-npm test          # 112 项断言
-npm run test:host   # 只跑 Node 半面:waterfall 记账、resolve / reject / 同步抛出、子代理归因
-npm run test:client # 只跑浏览器半面:module loader 契约 + 真 React 渲染 + jsdom 真实点击
+```yaml
+- id: remote-ssh
+  name: 'dsh-remote-ssh'
+  config:
+    role: local        # local（默认，完整本地功能）| peer（被控端）
+    reportDetail: true # peer：是否上报工作区/会话标题（false 则只报匿名计数）
 ```
 
-想在源码目录里改并让本机 DSH 立刻加载(首次插入即热加载,不需要重启)→ [docs/implementation.md](docs/implementation.md)
+主机注册表：`$DSH_HOME/remote-ssh.json`（v2，每主机 `{ id, name, url, ssh: { alias,
+remotePort, localPort } }`；`ssh` 缺省 = 手动主机，只登记 URL）。
 
-## 已知限制
+## API（本地角色，全部仅限回环）
 
-- **琥珀色只在被控端装了 v4 以上的 peer 时才出现。** 旧版 peer 不上报 `pending`,不会因此变红,但也不会有琥珀。
-- **接管时会盖住本地侧边栏**,返回靠顶栏按钮;焦点进了 iframe 之后 Esc 会失效。
-- **改 `lib/index.js` 需要重启 DSH**;`lib/client.js` 的改动刷新页面即可。
-- 只做"用起来",没做 agent 集成 —— 没有把远程主机暴露成模型工具。
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/api/remote-ssh/hosts` | 主机列表 / 新增编辑（含 ssh 块） |
+| DELETE | `/api/remote-ssh/hosts/<id>` | 删除 |
+| GET | `/api/remote-ssh/tunnels` | 全部隧道状态 |
+| POST | `/api/remote-ssh/tunnels/<id>/start` | 起隧道（含远端 nohup 引导） |
+| POST | `/api/remote-ssh/tunnels/<id>/stop` | 停隧道（远端服务不动） |
+| POST | `/api/remote-ssh/probe` | 探测一个 origin |
+| GET | `/api/remote-ssh/self-status` | （peer 角色）本机状态 v6 |
 
-其余取舍与实现细节 → **[docs/implementation.md](docs/implementation.md)**
+peer 载荷 v6 在上游匿名计数行（badge 用）之上新增 `detail`：`{ workspaces: [{ id, title,
+path, sessions: [{ id, title, cwd, running, pending?, ageMs, completedAgeMs? }] }],
+ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detail`，互不破坏。
+
+## 安全边界
+
+- 隧道与远端 dsh web 一律只绑 `127.0.0.1`；本插件自己的路由带独立回环栅栏（socket 对端
+  + Host 头 + Sec-Fetch-Site/Origin 校验），peer 状态路由是唯一接受回环跨源 Origin 的
+  只读端点。
+- SSH 全走 `BatchMode=yes` 纯密钥；不保存、不传输任何密码/密钥/API key。
+- peer 上报默认包含工作区与会话标题（融合侧边栏需要）；介意标题离开机器的部署可设
+  `reportDetail: false`，退化为纯计数 badge。
+
+## 与上游的差异
+
+| | 上游 dsh-remote-dsh | 本 fork |
+|---|---|---|
+| 隧道 | 手动 `ssh -L` | 插件管理（启停/重连/端口分配） |
+| 远端拉起 | 无 | ssh + nohup（官方命令，无服务管理器） |
+| 侧边栏 | 单行「远程」+ 整页接管 | 额外混排 `工作区 @ 主机` / 会话行 |
+| 会话直达 | 无 | `?rs-open=` 深链（peer client 半面） |
+| peer 载荷 | v5 匿名计数 | v6 + `detail`（可关） |
+| 注册表 | `remote-dsh.json` v1 | `remote-ssh.json` v2（ssh 块） |
+
+## 开发与测试
+
+无构建步骤：`lib/` 就是源码（改 `lib/index.js` 需重启 dsh web；改 `lib/client.js` 刷新页面
+即生效；改 `cordis.patch.yml` 热加载）。本地开发安装见上游
+[docs/implementation.md](docs/implementation.md) 的源码安装一节。
+
+```bash
+npm install   # react/react-dom/jsdom，仅为测试
+npm test      # host-pending + registry + client-smoke
+```
+
+已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer
+状态穿透隧道 → 断线自动重连 → 显式停止后不复活。
+
+## English notes
+
+Single-package, two-role DSH plugin forked from hutao562/dsh-remote-dsh. Local role: fused
+`workspace @ host` sidebar rows over peer-reported detail, whole-page takeover with
+`?rs-open=` session deep links, managed `ssh -N -L` tunnels (user-triggered start/stop,
+auto-reconnect while active), and remote `dsh web` bootstrap via ssh + `nohup` (official
+command, no service manager — the inherited `SSH_CONNECTION` makes DSH's own SSH detection
+disable the remote's desktop-facing features). Peer role: v6 self-status (health, pending
+approvals, workspaces/sessions; `reportDetail: false` for counts-only) plus the deep-link
+listener. Remotes run vanilla official dsh plus this one plugin. Loopback-only everywhere;
+BatchMode keys; no credentials handled. No build step — `lib/` is the source; `npm test`
+covers the pending tracker, registry v2, tunnel surface, detail grouping, and the browser
+half (module contract, fused-row registration diffing, deep link, peer gating) with real
+React/jsdom.
+
+## 许可证
+
+MIT（继承上游）。
