@@ -3,12 +3,20 @@
  *
  * remoteLaunchCommand() produces one POSIX sh script that sshd hands to the
  * remote login shell with -c. This test executes the exact same string under
- * every shell it can find (sh, bash, zsh) against fake HOME trees — the
- * zjsuan04 shape (dsh only inside nvm), a bare machine, an nvm node that is
- * too old, and the ~/.npm-global fallback — asserting the RS_* markers and
- * that no shell ever trips over a glob it cannot expand. No host is
- * contacted and no real dsh web is started: the fake dsh is a JS file that
- * just logs its argv.
+ * every shell it can find (sh, bash, zsh) against fake HOME trees and asserts
+ * the RS_* markers, that no shell ever trips over a glob it cannot expand,
+ * and that discovery picks the real executables.
+ *
+ * The fake nvm trees are faithful on purpose: a real `~/.nvm/versions/node`
+ * layout contains the versions root (a directory literally named `node`),
+ * `include/node` (headers), and `lib/node_modules` besides `bin/node` — all
+ * bait for a naive `-name node` find, which sorts `include/node` ahead of
+ * the binary and picks a directory that cannot execute. That exact bug
+ * shipped once and was caught by a dry-run probe on a real host, not by the
+ * first version of this test; the trees here keep it from coming back.
+ *
+ * No host is contacted and no real dsh web is started: the fake dsh is a JS
+ * file that just logs its argv and its own path.
  *
  * Not shipped (`files` in package.json omits this directory).
  *
@@ -39,17 +47,28 @@ const BARE_PATH = '/usr/bin:/bin'
 
 const writeFakeDsh = (path) => {
   // Must be JavaScript: the launch line runs it as `"$NODE_BIN" "$DSH_BIN"`.
-  writeFileSync(path, '#!/usr/bin/env node\nconsole.log("FAKE_DSH_OK", process.argv.slice(2).join(" "))\n')
+  // It logs its own path so tests can tell WHICH dsh copy was launched.
+  writeFileSync(path, '#!/usr/bin/env node\nconsole.log("FAKE_DSH_OK", process.argv.slice(2).join(" "), "from", process.argv[1])\n')
   chmodSync(path, 0o755)
 }
 
-const writeFakeNode = (path, version) => {
-  if (version === undefined) {
+const writeFakeNode = (path, prints) => {
+  if (prints === undefined) {
     symlinkSync(process.execPath, path)
     return
   }
-  writeFileSync(path, `#!/bin/sh\necho "v${version}"\n`)
+  writeFileSync(path, `#!/bin/sh\necho "v${prints}"\n`)
   chmodSync(path, 0o755)
+}
+
+const makeNvmTree = (home, version, { withDsh = true, nodePrints } = {}) => {
+  const base = join(home, `.nvm/versions/node/${version}`)
+  mkdirSync(join(base, 'bin'), { recursive: true })
+  mkdirSync(join(base, 'include/node'), { recursive: true })
+  mkdirSync(join(base, 'lib/node_modules'), { recursive: true })
+  writeFakeNode(join(base, 'bin/node'), nodePrints)
+  if (withDsh) writeFakeDsh(join(base, 'bin/dsh'))
+  return base
 }
 
 const shells = ['sh', 'bash', 'zsh'].filter(name =>
@@ -85,10 +104,7 @@ for (const shell of shells) {
   // 1. the zjsuan04 shape: dsh installed with nvm's default prefix only
   {
     const home = mkdtempSync(join(tmpdir(), 'rs-launch-a-'))
-    const bin = join(home, '.nvm/versions/node/v24.21.0/bin')
-    mkdirSync(bin, { recursive: true })
-    writeFakeDsh(join(bin, 'dsh'))
-    writeFakeNode(join(bin, 'node'))
+    makeNvmTree(home, 'v24.21.0')
     const result = run(shell, launch, home)
     check('finds dsh inside nvm and launches (RS_LAUNCHED)',
       result.stdout.includes('RS_LAUNCHED'), `${result.stdout} / ${result.stderr}`)
@@ -115,10 +131,7 @@ for (const shell of shells) {
   // 3. nvm node older than 20 is refused
   {
     const home = mkdtempSync(join(tmpdir(), 'rs-launch-c-'))
-    const bin = join(home, '.nvm/versions/node/v18.20.4/bin')
-    mkdirSync(bin, { recursive: true })
-    writeFakeDsh(join(bin, 'dsh'))
-    writeFakeNode(join(bin, 'node'), '18.20.4')
+    makeNvmTree(home, 'v18.20.4', { nodePrints: '18.20.4' })
     const result = run(shell, launch, home)
     check('refuses to launch under node 18 (RS_ERR_NODE_TOO_OLD)',
       result.stdout.includes('RS_ERR_NODE_TOO_OLD'), `${result.stdout} / ${result.stderr}`)
@@ -128,18 +141,31 @@ for (const shell of shells) {
   // 4. the ~/.npm-global fallback
   {
     const home = mkdtempSync(join(tmpdir(), 'rs-launch-d-'))
+    makeNvmTree(home, 'v24.21.0', { withDsh: false })
     const globalBin = join(home, '.npm-global/bin')
     mkdirSync(globalBin, { recursive: true })
     writeFakeDsh(join(globalBin, 'dsh'))
-    const nvmBin = join(home, '.nvm/versions/node/v24.21.0/bin')
-    mkdirSync(nvmBin, { recursive: true })
-    writeFakeNode(join(nvmBin, 'node'))
     const result = run(shell, launch, home)
     check('falls back to ~/.npm-global/bin/dsh (RS_LAUNCHED)',
       result.stdout.includes('RS_LAUNCHED'), `${result.stdout} / ${result.stderr}`)
     const log = join(home, '.dsh/remote-web.log')
     check('the fallback dsh is the one launched',
       waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes('FAKE_DSH_OK web')),
+      log)
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // 5. two nvm versions: the newest one wins
+  {
+    const home = mkdtempSync(join(tmpdir(), 'rs-launch-e-'))
+    makeNvmTree(home, 'v18.20.4', { nodePrints: '18.20.4' })
+    const newest = makeNvmTree(home, 'v24.21.0')
+    const result = run(shell, launch, home)
+    check('launches when any version is current (RS_LAUNCHED)',
+      result.stdout.includes('RS_LAUNCHED'), `${result.stdout} / ${result.stderr}`)
+    const log = join(home, '.dsh/remote-web.log')
+    check('the v24 dsh is the one launched, not the v18 one',
+      waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes(`from ${join(newest, 'bin/dsh')}`)),
       log)
     rmSync(home, { recursive: true, force: true })
   }

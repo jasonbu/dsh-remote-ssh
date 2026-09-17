@@ -131,19 +131,20 @@ check('it launches the official dsh web on the requested port',
 check('it detaches with nohup and no service manager',
   launch.includes('nohup') && !launch.includes('systemctl'), launch)
 check('dsh discovery covers the ssh PATH, the nvm tree, and ~/.npm-global',
-  launch.includes('command -v dsh') && launch.includes('-maxdepth 3 -name dsh')
+  launch.includes('command -v dsh') && launch.includes('-path "*/bin/dsh"')
     && launch.includes('.npm-global/bin/dsh'), launch)
 check('the nvm dsh lookup only runs when the ssh PATH has no dsh',
-  launch.indexOf('command -v dsh') < launch.indexOf('-name dsh')
-    && launch.indexOf('-name dsh') < launch.indexOf('.npm-global/bin/dsh'), launch)
+  launch.indexOf('command -v dsh') < launch.indexOf('*/bin/dsh')
+    && launch.indexOf('*/bin/dsh') < launch.indexOf('.npm-global/bin/dsh'), launch)
 check('it reports a missing dsh instead of failing silently',
   launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
-check('node discovery is nvm-first, newest wins',
-  launch.includes('-maxdepth 3 -name node') && launch.includes('sort -V | tail -1'), launch)
+check('node discovery is nvm-first, pinned to bin/ executables',
+  launch.includes('-path "*/bin/node"') && launch.includes('sort -V | tail -1'), launch)
 check('the system node is only the fallback, not the source',
-  launch.indexOf('-name node') < launch.indexOf('command -v node'), launch)
-check('nvm lookups use find, never a shell glob (zsh-safe)',
-  !launch.includes('versions/node/*'), launch)
+  launch.indexOf('*/bin/node') < launch.indexOf('command -v node'), launch)
+check('nvm lookups use quoted find patterns, never a shell glob (zsh-safe)',
+  !launch.includes('versions/node/*')
+    && launch.includes('-path "*/bin/dsh"') && launch.includes('-path "*/bin/node"'), launch)
 check('it refuses to launch under a node older than 20',
   launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'), launch)
 check('it launches dsh through the chosen node explicitly, never the shebang',
