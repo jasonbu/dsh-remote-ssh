@@ -39,7 +39,14 @@ dsh plugin --profile web add <本仓库地址或本地路径>
 
 ```bash
 # 1. 官方 dsh（部署与官方完全一致；npm prefix 无写权限时用用户级 prefix）
-npm config set prefix ~/.npm-global && npm install -g @deepseek-ai/dsh
+# 1. 官方 dsh（部署与官方完全一致；用 nvm 的 node 安装，npm prefix 无写权限时用用户级 prefix）
+~/.nvm/versions/node/v24.20.0/bin/npm config set prefix ~/.npm-global \
+  && ~/.nvm/versions/node/v24.20.0/bin/npm install -g @deepseek-ai/dsh
+#（nvm 路径换成该机器实际的最新版本；没有 nvm 的机器用任意 npm 安装即可）
+
+> **node 选择是 nvm 优先的**：nohup 启动脚本总是取 `~/.nvm` 里最新的 node 运行 dsh
+> （非交互 ssh 的 PATH 里常见过旧的系统 node），nvm 为空才退回系统 `node`，且低于
+> node 20 会拒绝启动并在状态条报错。dsh 通过选中的 node 显式启动，不经过 shebang。
 
 # 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
 mkdir -p ~/.dsh-remote-ssh && cd ~/.dsh-remote-ssh \

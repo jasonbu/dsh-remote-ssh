@@ -120,6 +120,14 @@ check('it finds dsh on PATH or in ~/.npm-global',
   launch.includes('command -v dsh') && launch.includes('.npm-global/bin/dsh'), launch)
 check('it reports a missing dsh instead of failing silently',
   launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
+check('node discovery is nvm-first, newest wins',
+  launch.includes('.nvm/versions/node/*/bin/node') && launch.includes('sort -V | tail -1'), launch)
+check('the system node is only the fallback, not the source',
+  launch.indexOf('.nvm/versions/node') < launch.indexOf('command -v node'), launch)
+check('it refuses to launch under a node older than 20',
+  launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'), launch)
+check('it launches dsh through the chosen node explicitly, never the shebang',
+  launch.includes('nohup "$NODE_BIN" "$DSH_BIN" web'), launch)
 
 // ── 5. Peer detail grouping ─────────────────────────────────────────────────
 console.log('')
