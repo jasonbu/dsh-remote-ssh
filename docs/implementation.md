@@ -84,6 +84,42 @@ sidebar.panellist 这个座位**只有图标槽**:按钮、标签元素、toolti
 
 > **为什么这里能改到外壳的文字,而顶栏不用管**:顶栏是插件自己的 DOM,写一次 root 就够;这行不是,只能隔着 `:has()` 打进去。两条路都坚持同一件事 —— **字体是选出来的**。
 
+## 融合行为什么默认折叠
+
+外壳侧边栏的纵向布局是**刚性**的:品牌行、新会话、`sidebar.panellist` 都是 `flex:none`,
+而下面的「工作区」区(`regionArea`)是唯一的 `flex:1; min-height:0; overflow:hidden`。
+panellist 不自带滚动,行数涨多少它就占多高,工作区列表就剩多矮 —— 融合行按
+"每工作区 5 会话 + more 行"展开时,4 台主机就能把工作区挤出视口(实测截图里约 17 行 ≈ 700px)。
+
+所以融合行改成了**摘要式**:
+
+- 工作区行**默认折叠**,行尾用 `tabular-nums` 显示会话数;会话行只在展开后注册
+  (`rowsOf` 直接按折叠态过滤,`registerFusedRows` 的既有 diff 机制自动挂载/卸载)。
+- 点**整行**折叠/展开,和本地「工作区」列表一致。整行是外壳的 `<button onClick={selectPanel}>`,
+  插件只拥有其中的图标槽,所以开关做在 `document` 的 **capture 相**上
+  (`installRowToggle`):按 `[data-rs-row="workspace"]` 标记识别本插件的行,`stopPropagation`
+  在 document 捕获阶段就能拦住 React 在 app root 上的合成事件 —— 行内原生监听器和外壳
+  的 onClick 都不会触发。会话行、「远程」父行不受影响,照旧选中。
+- 折叠状态记在 `localStorage`(`dsh-remote-ssh:expanded`,JSON 数组),跨刷新保持。
+- 状态点**只在有事时出现**:无状态的行不再画灰色占位点(15 个灰点是零信息噪音,
+  有点=有信号),空闲工作区行只剩折叠箭头 + 会话数。
+- 会话行压到 26px(外壳行是 36px),二级内容用更小的字号/更矮的行距表达层级,
+  不再只靠 22px 缩进。
+
+两条兜底 CSS 与折叠互补,保证**无论 peer 报多少行,工作区永远可见**:
+
+```css
+[data-slot="sidebar"] [class*="panelList"]{max-height:min(46vh,440px);overflow-y:auto;overscroll-behavior:contain}
+[data-slot="sidebar"] [class*="collapsed"] [class*="panelRow"]:has([data-rs-row]){display:none}
+```
+
+第一条给面板列表自身的滚动上限(它原本 `flex:none` 且无上限);第二条解决 rail 态 ——
+侧边栏收起时每行融合行都会变成一个 36px 图标,十几个远端会把 rail 堆满,而状态已经压缩在
+「远程」图标的角标里,所以 rail 上隐藏全部融合行。
+
+> 折叠的行不再可选中,`main` 座位的配对键仍然注册(健壮性冗余):万一布局状态里残留一个
+> 融合行的 activePanelId,ui-layout 的 pair 校验也不会 throw。
+
 ## 切走再切回,不会重新加载
 
 `shell.overlay` 的条目是常驻的。切换面板时组件**不卸载**,只用 `display: none` 隐藏。

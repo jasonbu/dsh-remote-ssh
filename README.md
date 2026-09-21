@@ -14,10 +14,8 @@ Fork 自 [hutao562/dsh-remote-dsh](https://github.com/hutao562/dsh-remote-dsh)�
 │  本地 dsh web                                              │
 │  ┌─ 侧边栏 ─────────────────────────────────────┐         │
 │  │ 🌐 远程 ●2                                    │         │
-│  │   code-repo-all @ GPU01      ← 工作区行（点击接管）      │
-│  │     修复登录 bug              ← 会话行（点击直达会话）   │
-│  │     review diff ···                                     │
-│  │   infra @ GPU02                                         │
+│  │   › code-repo-all @ GPU01      3   ← 工作区行（点击折叠/展开） │
+│  │   › infra @ GPU02              1              │         │
 │  │   本地工作区…                                 │         │
 │  └───────────────────────────────────────────────┘         │
 └────────────┬───────────────────────────────────────────────┘
@@ -88,12 +86,15 @@ EOF
    从「连接中」变「已连通」，约 10–20 秒）。
 3. 首次配对：`ssh <别名> tail ~/.dsh/remote-web.log` 取 `?token=…` URL，粘进 ⚙ 设置行
    →「配对」。cookie 30 天有效；远端重启后 cookie 仍在，只有过期才需要重新配对。
-4. 之后侧边栏出现 `工作区 @ 主机` 行与其下的会话行：
-   - 点**工作区行** → 整页切到该远端；
-   - 点**会话行** → 整页切到该远端并**直接打开那个会话**（`?rs-open=` 深链，由远端
+4. 之后侧边栏出现 `工作区 @ 主机` 行，**默认折叠**，行尾带会话数：
+   - 点**工作区行** → 折叠/展开其下的会话行（与本地「工作区」列表的折叠一致；展开状态
+     记在 localStorage，下次打开还是你上次的样子）；
+   - 展开后点**会话行** → 整页切到该远端并**直接打开那个会话**（`?rs-open=` 深链，由远端
      peer 角色的 client 半面调 `ctx.sessions.open` 实现）；
-   - 状态点：琥珀=远端在等你回答（审批/提问/计划评审），蓝=运行中，绿=上次查看后有
-     新活动（打开即清零），灰=空闲。
+   - 状态点只在有事时出现：琥珀=远端在等你回答（审批/提问/计划评审），蓝=运行中，
+     绿=上次查看后有新活动（打开即清零）；空闲的工作区行只有折叠箭头和会话数。
+   - 面板列表自身带滚动上限（最多约半屏），远端再多也不会把下面的工作区列表挤出侧边栏；
+     侧边栏收成 rail 时只保留「远程」入口行，融合行全部隐藏。
 5. 隧道控制：⚙ 设置行里的「起隧道 / 停隧道」，或直接点某远端的行（这就是触发动作）。
    隧道断线自动重连（1s→30s 退避）；**远端服务不会被自动复活**——远端上被人为停掉的
    `dsh web` 只在下一次显式「起隧道」时拉起。
@@ -170,17 +171,21 @@ npm test      # host-pending + registry + client-smoke
 ## English notes
 
 Single-package, two-role DSH plugin forked from hutao562/dsh-remote-dsh. Local role: fused
-`workspace @ host` sidebar rows over peer-reported detail, whole-page takeover with
+`workspace @ host` sidebar rows over peer-reported detail — **folded by default** (click a
+workspace row to fold/unfold its session rows, like the local workspace list; the row shows
+a session count and a state dot only when something is happening), whole-page takeover with
 `?rs-open=` session deep links, managed `ssh -N -L` tunnels (user-triggered start/stop,
 auto-reconnect while active), and remote `dsh web` bootstrap via ssh + `nohup` (official
 command, no service manager — the inherited `SSH_CONNECTION` makes DSH's own SSH detection
-disable the remote's desktop-facing features). Peer role: v6 self-status (health, pending
+disable the remote's desktop-facing features). The sidebar's panel list carries a scroll cap
+and the fused rows hide in the collapsed rail, so the workspace region below can never be
+pushed out of the column. Peer role: v6 self-status (health, pending
 approvals, workspaces/sessions; `reportDetail: false` for counts-only) plus the deep-link
 listener. Remotes run vanilla official dsh plus this one plugin. Loopback-only everywhere;
 BatchMode keys; no credentials handled. No build step — `lib/` is the source; `npm test`
 covers the pending tracker, registry v2, tunnel surface, detail grouping, and the browser
-half (module contract, fused-row registration diffing, deep link, peer gating) with real
-React/jsdom.
+half (module contract, fused-row registration diffing, fold/unfold, deep link, peer gating)
+with real React/jsdom.
 
 ## 许可证
 

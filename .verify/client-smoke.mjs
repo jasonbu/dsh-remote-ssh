@@ -211,6 +211,23 @@ check('...and types no other label, and nothing else on that label',
   String(labelRule))
 check('the label rule is scoped to rows that carry our glyph',
   sidebarCss.includes(':has([data-dsh-remote-glyph]) [class*="panelTitle"]'), sidebarCss)
+// The panel list does not scroll on its own and the workspace region below it
+// is flex:1, so unbounded fused rows would push the workspace list out of the
+// column: the cap + internal scroll decouples the region from the row count.
+check('the seam caps the panel list with its own scroll',
+  sidebarCss.includes('[class*="panelList"]{max-height:min(46vh,440px)')
+    && sidebarCss.includes('overscroll-behavior:contain'), sidebarCss)
+// In the collapsed rail a fused row is a bare 36px icon — a handful of peers
+// would stack a dozen of them. The state already rides the rail badge on the
+// parent row, so the fused rows hide there.
+check('the seam hides every fused row in the collapsed rail',
+  sidebarCss.includes('[class*="collapsed"] [class*="panelRow"]:has([data-rs-row]){display:none}'), sidebarCss)
+// Session rows compress below the shell's 36px row: they are second-level
+// entries, and 36px each is what starved the workspace region before.
+check('session rows compress below the shell row height',
+  sidebarCss.includes('[data-rs-row="session"]){min-height:26px'), sidebarCss)
+check('the workspace glyph dissolves into the row flex line, like the parent\'s',
+  sidebarCss.includes('[class*="panelGlyph"]:has([data-rs-row="workspace"]){display:contents}'), sidebarCss)
 check('the effect is labelled', effects.some(entry => String(entry.label).includes('styles')))
 
 // The running dot animates through a keyframe, and React inline styles cannot
@@ -592,35 +609,52 @@ const detailHosts = [{
     }],
   },
 }]
-const fused = exported.fusedRowsOf(detailHosts)
+// Workspaces FOLD their sessions: the sidebar's panel list does not scroll
+// and the workspace region below it is flex:1, so row count is the resource
+// here — a fold state rides localStorage and expansion lists them all.
+const folded = exported.fusedRowsOf(detailHosts)
 check('one workspace row per peer workspace, labelled "title @ host"',
-  fused.rows.some(row => row.kind === 'workspace' && row.label === 'code-repo-all @ GPU01'),
-  JSON.stringify(fused.rows.map(row => row.label)))
-check('session rows land under their workspace with a stable row id',
-  fused.rows.some(row => row.kind === 'session' && row.rowId === 'remote-ssh:s:g1:s1' && row.label === '修复登录'))
+  folded.rows.some(row => row.kind === 'workspace' && row.label === 'code-repo-all @ GPU01'),
+  JSON.stringify(folded.rows.map(row => row.label)))
+check('session rows are folded until their workspace is expanded',
+  folded.rows.every(row => row.kind === 'workspace'),
+  JSON.stringify(folded.rows.map(row => row.kind)))
 check('ungrouped sessions become pseudo workspace rows named by their directory',
-  fused.rows.some(row => row.kind === 'workspace' && row.title === 'misc' && row.label === 'misc @ GPU01'))
+  folded.rows.some(row => row.kind === 'workspace' && row.title === 'misc' && row.label === 'misc @ GPU01'))
+
+exported.setWorkspaceExpanded('remote-ssh:w:g1:w1')
+const fused = exported.fusedRowsOf(detailHosts)
+check('expanding a workspace registers its session rows with stable row ids',
+  fused.rows.some(row => row.kind === 'session' && row.rowId === 'remote-ssh:s:g1:s1' && row.label === '修复登录'))
 check('every row is addressable by id',
   fused.rowsById['remote-ssh:s:g1:s2'] !== undefined && fused.rowsById['remote-ssh:s:g1:s2'].sessionId === 's2')
 check('rows keep their host binding for the takeover target',
   fused.rowsById['remote-ssh:s:g1:s1'].hostId === 'g1' && fused.rowsById['remote-ssh:w:g1:w1'].hostId === 'g1')
 
-// Session rows are capped per workspace, with a "more" row pointing at the rest.
+// An expanded workspace lists EVERY session — the seam CSS caps the panel list
+// with its own scroll, so there is no per-group cap and no "more" row.
 const bigWorkspace = {
   id: 'w9', title: 'big', path: '/p',
   sessions: Array.from({ length: 9 }, (_, index) => ({
     id: 'x' + String(index), title: 't' + String(index), running: false, ageMs: 999999,
   })),
 }
-const capped = exported.fusedRowsOf([{
+const bigHosts = [{
   id: 'g2', name: 'H', url: 'http://127.0.0.1:3101', reachable: true, peer: true,
   waiting: 0, running: 0, unread: 0, detail: { workspaces: [bigWorkspace], ungrouped: [] },
-}])
-check('session rows are capped per workspace',
-  capped.rows.filter(row => row.kind === 'session').length === 5,
-  String(capped.rows.filter(row => row.kind === 'session').length))
-check('the remainder is summarized in a "more" row',
-  capped.rows.some(row => row.kind === 'more' && row.label.includes('4')))
+}]
+exported.setWorkspaceExpanded('remote-ssh:w:g2:w9')
+const unfolded = exported.fusedRowsOf(bigHosts)
+check('an expanded workspace lists every session, with no "more" row',
+  unfolded.rows.filter(row => row.kind === 'session').length === 9
+    && unfolded.rows.every(row => row.kind !== 'more'),
+  String(unfolded.rows.filter(row => row.kind === 'session').length))
+check('the fold state persists in localStorage',
+  JSON.parse(globalThis.window.localStorage.getItem('dsh-remote-ssh:expanded'))
+    .includes('remote-ssh:w:g2:w9'))
+exported.setWorkspaceExpanded('remote-ssh:w:g2:w9', false)
+check('collapsing hides the session rows again',
+  exported.fusedRowsOf(bigHosts).rows.every(row => row.kind === 'workspace'))
 
 // Unreachable or legacy peers contribute no rows — the fused sidebar is fed
 // only by live v6 peer detail.
@@ -724,8 +758,23 @@ console.log('4h. fused-row registration')
 // The apply() effects from section 3 are still live, so driving the shared
 // store exercises the real registration path: rows appear as panellist+main
 // pairs, disappear when their peer data goes away, and re-register when a
-// label changes (the shell owns the label element, so a new title needs a new
-// registration — never a remount of unchanged rows).
+// label or a position changes (the shell owns the label element and sorts the
+// seat by order — never a remount of fully unchanged rows).
+//
+// The ORDER regression: a fold inserts rows in the MIDDLE of the list, so the
+// workspace rows after it shift index. The first cut of the diff only compared
+// labels, so those rows kept their stale order and TIED with the inserted
+// session row — the reported screenshot: expanding `cima-all` mounted its
+// session row BELOW the next workspace. Collapse, then expand, the middle
+// group and demand the final seat order match the store's row order.
+exported.setWorkspaceExpanded('remote-ssh:w:g1:w1', false)
+exported.statusStore.setHosts(detailHosts)
+check('a collapsed middle group registers only workspace rows',
+  registered.filter(row => row.options.name === 'sidebar.panellist'
+    && String(row.options.id).startsWith('remote-ssh:')).length === 2)
+exported.setWorkspaceExpanded('remote-ssh:w:g1:w1')
+exported.statusStore.setHosts(detailHosts)
+
 const before = registered.length
 exported.statusStore.setHosts(detailHosts)
 const fusedPanelRows = registered.filter(row => row.options.name === 'sidebar.panellist'
@@ -733,14 +782,46 @@ const fusedPanelRows = registered.filter(row => row.options.name === 'sidebar.pa
 const fusedMainRows = registered.filter(row => row.options.name === 'main'
   && String(row.options.key).startsWith('remote-ssh:'))
 check('every fused row registers a panellist entry with its label',
-  fusedPanelRows.length === 5
+  fusedPanelRows.length === 4
   && fusedPanelRows.some(row => row.options.label === 'code-repo-all @ GPU01')
   && fusedPanelRows.some(row => row.options.label === '修复登录'),
   JSON.stringify(fusedPanelRows.map(row => row.options.label)))
 check('every fused row registers its paired main key',
-  fusedMainRows.length === 5
+  fusedMainRows.length === 4
   && fusedPanelRows.every(row => fusedMainRows.some(main => main.options.key === row.options.id)))
 check('the fused icons are functions reading their row', fusedPanelRows.every(row => typeof row.component === 'function'))
+
+const expectedOrder = ['code-repo-all @ GPU01', '修复登录', 'review diff', 'misc @ GPU01']
+const sortedRows = fusedPanelRows.slice().sort((a, b) => a.options.order - b.options.order)
+check('a mid-list fold keeps the seat order in step with the store',
+  JSON.stringify(sortedRows.map(row => row.options.label)) === JSON.stringify(expectedOrder)
+    && new Set(sortedRows.map(row => row.options.order)).size === sortedRows.length,
+  JSON.stringify(sortedRows.map(row => [row.options.label, row.options.order])))
+check('a repeated setHosts with identical rows re-registers nothing',
+  registered.length === before, `${registered.length} vs ${before}`)
+
+// The workspace row's icon: the fold chevron plus the delegate's row id, with
+// the folded session count carried to the row's trailing edge — and, like the
+// session rows, no dot while nothing is happening. Marking the host seen first
+// is what makes these fixture sessions "nothing happening": with a last-seen
+// of 0, an old session legitimately reads as unread activity. (The refresh is
+// the fixture's doing too: this hand-built host row already says unread: 0, so
+// setViewing's early return skips the row re-derivation a real poll would do.)
+exported.statusStore.setViewing('g1')
+exported.statusStore.refresh()
+const miscEntry = fusedPanelRows.find(row => row.options.label === 'misc @ GPU01')
+const miscHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(miscEntry.component, { size: 16 }))
+check('the workspace icon carries the fold marker and its row id',
+  miscHtml.includes('data-rs-row="workspace"') && miscHtml.includes('data-rs-rowid="remote-ssh:w:g1:cwd-'), miscHtml.slice(0, 200))
+check('the folded workspace shows its session count at the row edge',
+  miscHtml.includes('1 个会话') && miscHtml.includes('margin-left:auto'), miscHtml.slice(0, 300))
+check('an idle workspace renders a chevron but no dot',
+  miscHtml.includes('<svg') && !miscHtml.includes('border-radius:50%'), miscHtml)
+const idleSession = fusedPanelRows.find(row => row.options.label === 'review diff')
+const idleSessionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(idleSession.component, { size: 16 }))
+check('an idle session row renders no dot at all',
+  !idleSessionHtml.includes('border-radius:50%'), idleSessionHtml)
+exported.statusStore.setViewing(null)
 
 // A label change re-registers exactly that row; everything else stays put.
 const renamed = JSON.parse(JSON.stringify(detailHosts))
@@ -864,6 +945,71 @@ check('clicking ⚙ again collapses it (the reported regression)', tokenField() 
 check('the ⚙ tooltip reads 展开设置 again', String(gear()?.getAttribute('title')).startsWith('展开设置'))
 
 root.unmount()
+
+// ── 6b. A workspace row click folds instead of selecting ────────────────────
+// The shell owns the row's <button onClick={selectPanel}>; this plugin may not
+// touch it. The toggle therefore runs on `document` in the CAPTURE phase, and
+// stopping propagation there has to keep ANY row handler — including React's
+// root-delegated one — from ever seeing the click. A native listener on the
+// button itself is the strictest witness: it is closer to the target than
+// React's root delegation, so if it does not fire, neither does the shell's.
+console.log('')
+console.log('6b. interaction (jsdom): a workspace row click folds')
+
+exported.setWorkspaceExpanded('remote-ssh:w:jsdom:w1', false)
+exported.statusStore.setHosts([{
+  id: 'jsdom', name: 'H', url: 'http://127.0.0.1:3099', reachable: true, peer: true,
+  waiting: 0, running: 0, unread: 0,
+  detail: {
+    workspaces: [{
+      id: 'w1', title: 'ws', path: '/p',
+      sessions: [
+        { id: 'a1', title: 'one', running: true, ageMs: 5 },
+        { id: 'a2', title: 'two', running: false, ageMs: 999999 },
+      ],
+    }],
+    ungrouped: [],
+  },
+}])
+const foldArea = dom.window.document.createElement('div')
+foldArea.setAttribute('data-slot', 'sidebar')
+foldArea.innerHTML = '<div class="abc_panelList"><button type="button" class="abc_panelRow">'
+  + '<span class="abc_panelGlyph"><span data-rs-row="workspace" data-rs-rowid="remote-ssh:w:jsdom:w1"></span></span>'
+  + '<span class="abc_panelTitle">ws @ H</span></button></div>'
+dom.window.document.body.appendChild(foldArea)
+const foldButton = foldArea.querySelector('button')
+let reachedShell = 0
+foldButton.addEventListener('click', () => { reachedShell += 1 })
+
+const disposeToggle = exported.installRowToggle()
+check('the folded group registers no session rows yet',
+  exported.fusedRowsOf(exported.statusStore.getSnapshot().hosts).rows.every(row => row.kind === 'workspace'))
+foldButton.click()
+check('a workspace row click never reaches the shell\'s selection handler', reachedShell === 0)
+check('...and unfolds the group', exported.isWorkspaceExpanded('remote-ssh:w:jsdom:w1') === true)
+check('...persisted in localStorage',
+  JSON.parse(dom.window.localStorage.getItem('dsh-remote-ssh:expanded')).includes('remote-ssh:w:jsdom:w1'))
+check('...and the store re-derived the session rows',
+  exported.fusedRowsOf(exported.statusStore.getSnapshot().hosts).rows
+    .some(row => row.kind === 'session' && row.rowId === 'remote-ssh:s:jsdom:a1'))
+foldButton.click()
+check('a second click folds the group again', exported.isWorkspaceExpanded('remote-ssh:w:jsdom:w1') === false)
+disposeToggle()
+
+let sessionPassedThrough = 0
+const sessionArea = dom.window.document.createElement('div')
+sessionArea.setAttribute('data-slot', 'sidebar')
+sessionArea.innerHTML = '<div class="abc_panelList"><button type="button">'
+  + '<span class="abc_panelGlyph"><span data-rs-row="session"></span></span>'
+  + '<span class="abc_panelTitle">one @ H</span></button></div>'
+dom.window.document.body.appendChild(sessionArea)
+const sessionButton = sessionArea.querySelector('button')
+const disposeSession = exported.installRowToggle()
+sessionButton.addEventListener('click', () => { sessionPassedThrough += 1 })
+sessionButton.click()
+check('a session row click still reaches the shell (only workspace rows fold)',
+  sessionPassedThrough === 1)
+disposeSession()
 
 console.log('')
 if (failures.length > 0) {
