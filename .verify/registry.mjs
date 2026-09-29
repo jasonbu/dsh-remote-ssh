@@ -14,7 +14,7 @@ const { join } = await import('node:path')
 
 const {
   Registry, TunnelManager, normalizeSsh, portOr, remoteLaunchCommand,
-  collectFleetDetail, DEFAULT_REMOTE_PORT, LOCAL_PORT_RANGE,
+  collectFleetDetail, fetchPeerStatus, makeRoute, DEFAULT_REMOTE_PORT, LOCAL_PORT_RANGE,
 } = await import('../lib/index.js')
 
 const failures = []
@@ -190,6 +190,99 @@ check('a composition without the workspace registry reports everything ungrouped
 const brokenRegistry = await collectFleetDetail({ get: () => ({ list: () => { throw new Error('boom') } }) }, rows)
 check('a failing registry read degrades to ungrouped, never throws',
   brokenRegistry.workspaces.length === 0 && brokenRegistry.ungrouped.length === 3)
+
+// ── 8. fetchPeerStatus + the peers route ────────────────────────────────────
+// The page cannot read a peer itself in every shell: the Desktop GUI is served
+// from `dsh-app://app`, where a cross-origin GET to `http://127.0.0.1:<port>` is
+// blocked as mixed content and would also fail the peer's cross-site fence. The
+// Host reads it instead, and these cases pin the four outcomes the page folds
+// into its aggregate row.
+console.log('')
+console.log('8. peer self-status read by the Host')
+
+const { createServer } = await import('node:http')
+
+/** Start one canned peer on a loopback port; resolves its origin. */
+const servePeer = body => new Promise(resolve => {
+  const server = createServer((request, response) => {
+    response.writeHead(body.status, { 'content-type': 'application/json' })
+    response.end(body.text)
+  })
+  server.listen(0, '127.0.0.1', () => resolve({
+    origin: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise(done => server.close(done)),
+  }))
+})
+
+const answering = await servePeer({ status: 200, text: JSON.stringify({ version: 6, available: true, sessions: [] }) })
+const read1 = await fetchPeerStatus(answering.origin)
+check('an answering peer comes back ok with its parsed body',
+  read1.ok === true && read1.status === 200 && read1.body.version === 6, JSON.stringify(read1))
+await answering.close()
+
+const refusing = await servePeer({ status: 403, text: JSON.stringify({ error: 'loopback only' }) })
+const read2 = await fetchPeerStatus(refusing.origin)
+check('a peer refusing the read is reachable but not ok',
+  read2.ok === false && read2.reachable === true && read2.status === 403, JSON.stringify(read2))
+await refusing.close()
+
+const garbage = await servePeer({ status: 200, text: 'not json' })
+const read3 = await fetchPeerStatus(garbage.origin)
+check('an unparseable body reads as unreachable, as the page always did',
+  read3.ok === false && read3.reachable === false && read3.error === 'invalid-json', JSON.stringify(read3))
+await garbage.close()
+
+const closed = await servePeer({ status: 200, text: '{}' })
+const closedOrigin = closed.origin
+await closed.close()
+const read4 = await fetchPeerStatus(closedOrigin)
+check('a port nothing answers on is unreachable',
+  read4.ok === false && read4.reachable === false, JSON.stringify(read4))
+
+const read5 = await fetchPeerStatus('not a url')
+check('an unparseable origin never reaches a socket',
+  read5.ok === false && read5.reachable === false && read5.error === 'invalid-url', JSON.stringify(read5))
+
+// The route the browser half actually calls: one entry per registered host.
+const peerRegistry = new Registry(join(dir, 'peers.json'))
+const peerServer = await servePeer({ status: 200, text: JSON.stringify({ version: 6, available: true, sessions: [{ running: true, ageMs: 5 }] }) })
+const peerHosts = peerRegistry.upsert({ name: 'Peer', url: peerServer.origin })
+const peerRoute = makeRoute(peerRegistry, new TunnelManager(peerRegistry))
+
+/** Collect one route response. */
+const collect = async (request) => {
+  let settle
+  const done = new Promise(resolve => { settle = resolve })
+  const response = {
+    status: 0,
+    body: '',
+    writeHead(status) { this.status = status },
+    end(body) { this.body = String(body ?? ''); settle() },
+  }
+  peerRoute.handler(request, response)
+  await done
+  return response
+}
+const loopbackRequest = {
+  method: 'GET',
+  url: '/api/remote-ssh/peers/status',
+  headers: { host: '127.0.0.1:3080' },
+  socket: { remoteAddress: '127.0.0.1' },
+}
+
+const peersResponse = await collect(loopbackRequest)
+const peersPayload = JSON.parse(peersResponse.body)
+check('the peers route answers 200 with one entry per host',
+  peersResponse.status === 200 && Object.keys(peersPayload.peers).join(',') === peerHosts[0].id,
+  peersResponse.body.slice(0, 200))
+check('the peers route carries the peer body through untouched',
+  peersPayload.peers[peerHosts[0].id].ok === true
+  && peersPayload.peers[peerHosts[0].id].body.version === 6, peersResponse.body.slice(0, 200))
+
+const remoteResponse = await collect({ ...loopbackRequest, socket: { remoteAddress: '10.1.2.3' } })
+check('the peers route keeps the loopback fence', remoteResponse.status === 403
+  && !remoteResponse.body.includes('version'), remoteResponse.body.slice(0, 120))
+await peerServer.close()
 
 console.log('')
 rmSync(dir, { recursive: true, force: true })

@@ -90,7 +90,8 @@ EOF
    - 点**工作区行** → 折叠/展开其下的会话行（与本地「工作区」列表的折叠一致；展开状态
      记在 localStorage，下次打开还是你上次的样子）；
    - 展开后点**会话行** → 整页切到该远端并**直接打开那个会话**（`?rs-open=` 深链，由远端
-     peer 角色的 client 半面调 `ctx.sessions.open` 实现）；
+     peer 角色的 client 半面调 `ctx.uiWorkspace.openSession` 实现；远端还没列出该会话时
+     会按 500ms 重试，最多 60 秒）；
    - 状态点只在有事时出现：琥珀=远端在等你回答（审批/提问/计划评审），蓝=运行中，
      绿=上次查看后有新活动（打开即清零）；空闲的工作区行只有折叠箭头和会话数。
    - 面板列表自身带滚动上限（最多约半屏），远端再多也不会把下面的工作区列表挤出侧边栏；
@@ -128,7 +129,12 @@ remotePort, localPort } }`；`ssh` 缺省 = 手动主机，只登记 URL）。
 | POST | `/api/remote-ssh/tunnels/<id>/start` | 起隧道（含远端 nohup 引导） |
 | POST | `/api/remote-ssh/tunnels/<id>/stop` | 停隧道（远端服务不动） |
 | POST | `/api/remote-ssh/probe` | 探测一个 origin |
+| GET | `/api/remote-ssh/peers/status` | 本机代读每个 peer 的 self-status（一次请求喂 badge + 融合行） |
 | GET | `/api/remote-ssh/self-status` | （peer 角色）本机状态 v6 |
+
+peer 状态由**本地 Host 代读**（`/peers/status`），页面不做跨源请求：桌面版 GUI 的页面 origin
+是 `dsh-app://app`，页面直连 `http://127.0.0.1:<隧道端口>` 会被判为混合内容，且会带
+`Sec-Fetch-Site: cross-site` 被 peer 的回环栅栏拒掉。Host 侧读取不带这两个头，天然满足栅栏。
 
 peer 载荷 v6 在上游匿名计数行（badge 用）之上新增 `detail`：`{ workspaces: [{ id, title,
 path, sessions: [{ id, title, cwd, running, pending?, ageMs, completedAgeMs? }] }],

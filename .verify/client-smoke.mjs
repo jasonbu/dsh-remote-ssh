@@ -393,15 +393,16 @@ check('a peer older than v5 still reports prompt activity',
 
 // End to end through readPeer: a v5 peer with one finished session must report
 // ONE unread session, not two, no matter how the prompt and finish line up.
-let peerBody = { version: 5, available: true, sessions: [] }
-globalThis.fetch = async () => ({ ok: true, json: async () => peerBody })
+// The Host reads the peer (`/api/remote-ssh/peers/status`), so each case feeds
+// the aggregate the same shape that route returns.
 const peerRow = { id: 'h9', name: 'mengshan', url: 'http://127.0.0.1:3099' }
+const hostRead = body => ({ ok: true, status: 200, body })
 
-peerBody = {
+let peerBody = {
   version: 5, available: true,
   sessions: [{ running: false, ageMs: 400000, completedAgeMs: 2000 }, { running: false, ageMs: 900000 }],
 }
-const reported = await exported.readPeer(peerRow, 30000)
+const reported = await exported.readPeer(peerRow, 30000, hostRead(peerBody))
 check('a host with one finished session reports one unread session',
   reported.unread === 1, JSON.stringify(reported))
 
@@ -409,7 +410,7 @@ peerBody = {
   version: 5, available: true,
   sessions: [{ running: false, ageMs: 400000, completedAgeMs: 2000 }, { running: true, ageMs: 100, completedAgeMs: 5 }],
 }
-const whileRunning = await exported.readPeer(peerRow, 30000)
+const whileRunning = await exported.readPeer(peerRow, 30000, hostRead(peerBody))
 check('a running session is counted as running even after a previous finish',
   whileRunning.running === 1 && whileRunning.unread === 1, JSON.stringify(whileRunning))
 
@@ -417,23 +418,63 @@ peerBody = {
   version: 5, available: true,
   sessions: [{ running: false, ageMs: 1000 }, { running: false, ageMs: 2000 }],
 }
-const twoIdle = await exported.readPeer(peerRow, 5000)
+const twoIdle = await exported.readPeer(peerRow, 5000, hostRead(peerBody))
 check('a session prompted while you were away is unread on its own',
   twoIdle.unread === 2 && twoIdle.running === 0, JSON.stringify(twoIdle))
 
 // A peer that answers but cannot read its own sessions must not be presented as
 // an idle one — that would be one more signal quietly lost.
 peerBody = { version: 5, available: false, reason: 'no-session-controller' }
-const mute = await exported.readPeer(peerRow, 30000)
+const mute = await exported.readPeer(peerRow, 30000, hostRead(peerBody))
 check('a peer that cannot read its own state is reported as unreadable, not idle',
   mute.reachable === true && mute.peer === false && mute.unread === undefined,
   JSON.stringify(mute))
 
 // A v4 peer has no completion field; it must not be mistaken for one.
 peerBody = { version: 4, available: true, sessions: [{ running: false, ageMs: 400000 }] }
-const legacy = await exported.readPeer(peerRow, 30000)
+const legacy = await exported.readPeer(peerRow, 30000, hostRead(peerBody))
 check('a v4 peer reports no completion it cannot know about',
   legacy.unread === 0 && legacy.peer === true, JSON.stringify(legacy))
+
+// The Host distinguishes the two failures the page used to see: an answer that
+// is not a peer payload (reachable, nothing to say) and no answer at all.
+const refused = await exported.readPeer(peerRow, 30000, { ok: false, reachable: true, status: 403 })
+check('a peer that answers 403 is reachable but no peer',
+  refused.reachable === true && refused.peer === false, JSON.stringify(refused))
+const dead = await exported.readPeer(peerRow, 30000, { ok: false, reachable: false, error: 'ECONNREFUSED' })
+check('a peer that never answered is unreachable',
+  dead.reachable === false && dead.peer === false, JSON.stringify(dead))
+check('a missing Host result degrades to unreachable',
+  (await exported.readPeer(peerRow, 30000, undefined)).reachable === false)
+
+// ── 4e'. One same-origin read feeds every host ──────────────────────────────
+// The reader must fold the Host's map back onto the registry order, and must
+// survive a Host that reports nothing for a host it knows about.
+const peersRouteCalls = []
+globalThis.fetch = async (url, init) => {
+  peersRouteCalls.push(String(url))
+  return {
+    ok: true, status: 200,
+    json: async () => ({
+      peers: {
+        h9: hostRead({ version: 6, available: true, sessions: [{ running: true, ageMs: 5 }], detail: { workspaces: [], ungrouped: [] } }),
+      },
+    }),
+  }
+}
+const foldedRows = await exported.readPeers([
+  peerRow,
+  { id: 'h10', name: 'silent', url: 'http://127.0.0.1:3098' },
+])
+check('readPeers reads the Host route once for every host',
+  peersRouteCalls.length === 1 && peersRouteCalls[0].endsWith('/api/remote-ssh/peers/status'),
+  JSON.stringify(peersRouteCalls))
+check('readPeers keeps registry order', foldedRows.length === 2 && foldedRows[0].id === 'h9' && foldedRows[1].id === 'h10')
+check('readPeers folds a v6 payload, detail included',
+  foldedRows[0].peer === true && foldedRows[0].running === 1 && foldedRows[0].detail !== undefined,
+  JSON.stringify(foldedRows[0]))
+check('a host the Host omitted degrades to unreachable',
+  foldedRows[1].reachable === false && foldedRows[1].peer === false, JSON.stringify(foldedRows[1]))
 
 // ── 4c. The amber "waiting for you" state ───────────────────────────────────
 // A peer session blocked on an approval, a question, or a plan review is the
@@ -664,13 +705,12 @@ check('a reachable peer without detail (v3-v5) contributes no fused rows',
   exported.fusedRowsOf([{ id: 'g4', name: 'legacy', url: 'u', reachable: true, peer: true }]).rows.length === 0)
 
 // A v6 payload through readPeer keeps the anonymous badge rows AND carries the
-// detail through, so one fetch feeds both the badge and the fused sidebar.
-peerBody = {
+// detail through, so one read feeds both the badge and the fused sidebar.
+const v6row = await exported.readPeer(peerRow, 30000, hostRead({
   version: 6, available: true,
   sessions: [{ running: true, ageMs: 5 }],
   detail: { workspaces: [], ungrouped: [] },
-}
-const v6row = await exported.readPeer(peerRow, 30000)
+}))
 check('a v6 peer keeps the anonymous badge rows', v6row.running === 1 && v6row.peer === true, JSON.stringify(v6row))
 check('a v6 peer carries its workspace detail through', v6row.detail !== undefined, JSON.stringify(v6row))
 
@@ -679,54 +719,83 @@ console.log('')
 console.log('4f. peer deep link (?rs-open=)')
 
 // The stubbed window from section 1 has no location/history; the deep link
-// reads both, and every case below needs them under control.
+// reads both, and every case below needs them under control. The retry timer is
+// captured instead of fired so a case can drive it by hand.
 let replacedPaths = []
+let retryCallbacks = []
 globalThis.window.location = { search: '', pathname: '/' }
 globalThis.window.history = { replaceState: (_a, _b, path) => { replacedPaths.push(String(path)) } }
-globalThis.window.setTimeout = () => 0
+globalThis.window.setTimeout = callback => { retryCallbacks.push(callback); return retryCallbacks.length }
 globalThis.window.clearTimeout = () => {}
+// The first scheduled callback is the retry; the one after it is the give-up
+// deadline, so a case drives the retry alone unless it means to expire.
+const runRetry = () => {
+  const next = retryCallbacks.shift()
+  if (next !== undefined) next()
+}
 
 let openedIds = []
-const sessionsService = byId => ({
-  open: id => { openedIds.push(id) },
-  list: { subscribe: () => () => {}, getSnapshot: () => ({ byId }) },
-})
+// The peer reveals a session through the workspace service — the same call the
+// remote's own sidebar session rows make — and throws while the session is not
+// known to its session controller yet.
+const workspaceService = (open = id => { openedIds.push(id) }) => ({ openSession: open })
 
-exported.installDeepLink({ get: () => sessionsService({ s1: { id: 's1' } }) })
+exported.installDeepLink({ get: () => workspaceService() })
 check('without ?rs-open the listener opens nothing', openedIds.length === 0)
 
 globalThis.window.location = { search: '?rs-open=s9', pathname: '/x' }
 openedIds = []
 replacedPaths = []
-exported.installDeepLink({ get: () => sessionsService({ s9: { id: 's9' } }) })
-check('a session already in the list is opened immediately',
+retryCallbacks = []
+exported.installDeepLink({ get: () => workspaceService() })
+check('a listed session is revealed immediately',
   openedIds.length === 1 && openedIds[0] === 's9', JSON.stringify(openedIds))
 check('...and the parameter is scrubbed from the URL', replacedPaths.length === 1 && replacedPaths[0] === '/x',
   JSON.stringify(replacedPaths))
 
+// A session the remote has not listed yet throws; the listener must wait and
+// try again rather than give up or scrub the parameter.
 globalThis.window.location = { search: '?rs-open=s-later', pathname: '/' }
 openedIds = []
-let byId = {}
-let deepListeners = []
+replacedPaths = []
+retryCallbacks = []
+let ready = false
 exported.installDeepLink({
-  get: () => ({
-    open: id => { openedIds.push(id) },
-    list: {
-      subscribe: listener => { deepListeners.push(listener); return () => {} },
-      getSnapshot: () => ({ byId }),
-    },
+  get: () => workspaceService(id => {
+    if (!ready) throw new Error('unknown session')
+    openedIds.push(id)
   }),
 })
-check('a session not yet listed waits for the store', openedIds.length === 0)
-byId = { 's-later': { id: 's-later' } }
-deepListeners.forEach(listener => listener())
-check('...and opens when the store delivers it',
+check('a session the remote cannot open yet is retried, not abandoned',
+  openedIds.length === 0 && retryCallbacks.length > 0, JSON.stringify(retryCallbacks.length))
+ready = true
+runRetry()
+check('...and is revealed once the remote can open it',
   openedIds.length === 1 && openedIds[0] === 's-later', JSON.stringify(openedIds))
+check('...and only then is the parameter scrubbed',
+  replacedPaths.length === 1 && replacedPaths[0] === '/', JSON.stringify(replacedPaths))
+
+// A session id that never becomes openable must stop retrying at the window's
+// end instead of polling forever.
+globalThis.window.location = { search: '?rs-open=ghost', pathname: '/' }
+retryCallbacks = []
+const stopRetrying = exported.installDeepLink({
+  get: () => workspaceService(() => { throw new Error('unknown session') }),
+})
+check('an unopenable session keeps retrying inside the window', retryCallbacks.length > 0)
+stopRetrying()
+const staleRetries = retryCallbacks
+retryCallbacks = []
+staleRetries.forEach(callback => callback())
+check('...and a disposed listener schedules nothing more', retryCallbacks.length === 0,
+  JSON.stringify(retryCallbacks.length))
 
 globalThis.window.location = { search: '?rs-open=ghost', pathname: '/' }
 openedIds = []
+replacedPaths = []
 exported.installDeepLink({ get: () => undefined })
-check('a composition without the sessions service is a no-op', openedIds.length === 0)
+check('a composition without the workspace service is a no-op', openedIds.length === 0)
+check('...and leaves the URL alone', replacedPaths.length === 0)
 globalThis.window.location = { search: '', pathname: '/' }
 
 // ── 4g. Peer-role apply registers no slots ──────────────────────────────────
