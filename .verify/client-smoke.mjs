@@ -169,8 +169,16 @@ check('apply installs exactly two stylesheets (the sidebar seam, the dot chase)'
 const sidebarCss = injectedStyles[0]?.textContent ?? ''
 check('stylesheet raises the panel list above New Session',
   sidebarCss.includes('[class*="panelList"]{order:-1}'), sidebarCss)
-check('stylesheet keeps the brand row first',
-  sidebarCss.includes('[class*="logoRow"]{order:-2}'), sidebarCss)
+// The shell's macOS window strip carries the traffic lights; reordering the
+// brand above New Session must not sink that strip below the brand, or the
+// brand lands under the window buttons.
+const seamOrderOf = name => {
+  const hit = new RegExp('\\[class\\*="' + name + '"\\]\\{order:(-?\\d+)').exec(sidebarCss)
+  return hit === null ? Number.NaN : Number(hit[1])
+}
+check('the seam keeps the window strip ahead of the brand and the fused rows',
+  seamOrderOf('topStrip') < seamOrderOf('logoRow') && seamOrderOf('logoRow') < seamOrderOf('panelList'),
+  `${seamOrderOf('topStrip')},${seamOrderOf('logoRow')},${seamOrderOf('panelList')}`)
 check('stylesheet is scoped to the sidebar anchor only',
   sidebarCss.split('}').filter(rule => rule !== '').every(rule => rule.startsWith('[data-slot="sidebar"]')), sidebarCss)
 check('style tag is tagged for DOM inspection',
@@ -1079,6 +1087,62 @@ sessionButton.click()
 check('a session row click still reaches the shell (only workspace rows fold)',
   sessionPassedThrough === 1)
 disposeSession()
+
+// ── 6c. The macOS Desktop shell's window chrome ─────────────────────────────
+// The hiddenInset title bar floats the traffic lights over the page, and the
+// layout framework publishes that chrome's band on the root element. Inside the
+// band the bar pads down and needs no left floor — the buttons, the sidebar's
+// strip and the leading seat all live in it. Outside a published band the bar
+// starts at the window's own top edge, where a frameless window still floats
+// those buttons over it, so it reserves their width instead.
+console.log('')
+console.log('6c. macOS Desktop chrome')
+
+const takeoverProps = {
+  usePanelInfo: selector => selector({ activePanelId: 'remote-ssh' }),
+  onExit: () => {},
+}
+dom.window.document.documentElement.dataset.platform = 'darwin'
+dom.window.document.documentElement.style.setProperty('--dsh-frame-top-clearance', '48px')
+const darwinBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('the takeover bar is a window drag region in the Desktop shell',
+  darwinBar.includes('data-window-drag="true"'), darwinBar.slice(0, 160))
+check('...pads below the published window band',
+  darwinBar.includes('padding-top:var(--dsh-frame-top-clearance, 0px)'), darwinBar.slice(0, 320))
+check('...and leaves no empty column beside the buttons',
+  darwinBar.includes('padding-left:12px') && !darwinBar.includes('76.667px'),
+  darwinBar.slice(0, 320))
+dom.window.document.documentElement.style.removeProperty('--dsh-frame-top-clearance')
+delete dom.window.document.documentElement.dataset.platform
+const plainBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('a plain browser page keeps its normal spacing',
+  plainBar.includes('padding-left:12px') && !plainBar.includes('76.667px'),
+  plainBar.slice(0, 160))
+
+// A Chrome app-mode shim floats the same buttons with no band and no marker, so
+// the geometry stands in: a frameless macOS window reserves the buttons' width,
+// while a tab in an ordinary window (title bar and toolbar between outer and
+// inner) and a native fullscreen window do not.
+Object.defineProperty(dom.window.navigator, 'platform', { value: 'MacIntel', configurable: true })
+Object.defineProperty(dom.window, 'outerHeight', { value: dom.window.innerHeight, configurable: true })
+Object.defineProperty(dom.window, 'screenY', { value: 25, configurable: true })
+Object.defineProperty(dom.window, 'screen', { value: { width: 1512, height: 982 }, configurable: true })
+const shimBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('a frameless macOS window with no band reserves the buttons\' width',
+  shimBar.includes('76.667px'), shimBar.slice(0, 320))
+Object.defineProperty(dom.window, 'outerHeight', { value: dom.window.innerHeight + 88, configurable: true })
+const tabBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('a page in an ordinary macOS window keeps its spacing', !tabBar.includes('76.667px'))
+Object.defineProperty(dom.window, 'outerHeight', { value: dom.window.innerHeight, configurable: true })
+Object.defineProperty(dom.window, 'screenY', { value: 0, configurable: true })
+Object.defineProperty(dom.window, 'screen', { value: { width: 1512, height: dom.window.innerHeight }, configurable: true })
+const fullscreenBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('a native fullscreen macOS window keeps its spacing', !fullscreenBar.includes('76.667px'))
 
 console.log('')
 if (failures.length > 0) {
