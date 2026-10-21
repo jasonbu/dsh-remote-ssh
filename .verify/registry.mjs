@@ -130,11 +130,13 @@ check('it launches the official dsh web on the requested port',
   launch.includes('web --port 3085 --no-open'), launch)
 check('it detaches with nohup and no service manager',
   launch.includes('nohup') && !launch.includes('systemctl'), launch)
-check('dsh discovery covers the ssh PATH, the nvm tree, and ~/.npm-global',
-  launch.includes('command -v dsh') && launch.includes('-path "*/bin/dsh"')
-    && launch.includes('.npm-global/bin/dsh'), launch)
-check('the nvm dsh lookup only runs when the ssh PATH has no dsh',
+check('dsh discovery covers the ssh PATH, pnpm bins, the nvm tree, and ~/.npm-global',
+  launch.includes('command -v dsh') && launch.includes('$PNPM_HOME/bin/dsh')
+    && launch.includes('.local/share/pnpm/bin/dsh') && launch.includes('Library/pnpm/bin/dsh')
+    && launch.includes('-path "*/bin/dsh"') && launch.includes('.npm-global/bin/dsh'), launch)
+check('the nvm dsh lookup only runs when the ssh PATH and pnpm bins have no dsh',
   launch.indexOf('command -v dsh') < launch.indexOf('*/bin/dsh')
+    && launch.indexOf('$PNPM_HOME/bin/dsh') < launch.indexOf('*/bin/dsh')
     && launch.indexOf('*/bin/dsh') < launch.indexOf('.npm-global/bin/dsh'), launch)
 check('it reports a missing dsh instead of failing silently',
   launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
@@ -147,8 +149,12 @@ check('nvm lookups use quoted find patterns, never a shell glob (zsh-safe)',
     && launch.includes('-path "*/bin/dsh"') && launch.includes('-path "*/bin/node"'), launch)
 check('it refuses to launch under a node older than 20',
   launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'), launch)
-check('it launches dsh through the chosen node explicitly, never the shebang',
+check('an npm-era dsh (JS entry) launches through the chosen node explicitly',
   launch.includes('nohup "$NODE_BIN" "$DSH_BIN" web'), launch)
+check('a pnpm sh shim is detected by its first line and exec\'d directly',
+  launch.includes('head -n 1 "$DSH_BIN"') && launch.includes('"#!/bin/sh"')
+    && launch.includes('nohup "$DSH_BIN" web')
+    && launch.indexOf('nohup "$DSH_BIN" web') !== launch.indexOf('nohup "$NODE_BIN" "$DSH_BIN" web'), launch)
 
 // ── 5. Peer detail grouping ─────────────────────────────────────────────────
 console.log('')

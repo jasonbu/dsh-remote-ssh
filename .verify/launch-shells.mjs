@@ -15,8 +15,9 @@
  * shipped once and was caught by a dry-run probe on a real host, not by the
  * first version of this test; the trees here keep it from coming back.
  *
- * No host is contacted and no real dsh web is started: the fake dsh is a JS
- * file that just logs its argv and its own path.
+ * No host is contacted and no real dsh web is started: the fake dsh is either
+ * a JS file that just logs its argv and its own path (the npm/nvm shape) or a
+ * #!/bin/sh stub that echoes its argv (the pnpm shim shape).
  *
  * Not shipped (`files` in package.json omits this directory).
  *
@@ -52,6 +53,13 @@ const writeFakeDsh = (path) => {
   chmodSync(path, 0o755)
 }
 
+const writeFakeShimDsh = (path) => {
+  // Mirrors the real pnpm global bin: a #!/bin/sh shim, NOT a JS entry. The
+  // launch line must exec it directly; feeding it to node is a syntax error.
+  writeFileSync(path, '#!/bin/sh\necho "FAKE_SHIM_DSH_OK" "$@"\n')
+  chmodSync(path, 0o755)
+}
+
 const writeFakeNode = (path, prints) => {
   if (prints === undefined) {
     symlinkSync(process.execPath, path)
@@ -74,9 +82,9 @@ const makeNvmTree = (home, version, { withDsh = true, nodePrints } = {}) => {
 const shells = ['sh', 'bash', 'zsh'].filter(name =>
   spawnSync('sh', ['-c', `command -v ${name} >/dev/null 2>&1`]).status === 0)
 
-const run = (shell, script, home) => {
+const run = (shell, script, home, extraEnv = {}) => {
   const result = spawnSync(shell, ['-c', script], {
-    env: { HOME: home, PATH: BARE_PATH },
+    env: { HOME: home, PATH: BARE_PATH, ...extraEnv },
     encoding: 'utf8',
   })
   return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', status: result.status }
@@ -166,6 +174,59 @@ for (const shell of shells) {
     const log = join(home, '.dsh/remote-web.log')
     check('the v24 dsh is the one launched, not the v18 one',
       waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes(`from ${join(newest, 'bin/dsh')}`)),
+      log)
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // 6. the pnpm shape: global bin invisible to the ssh PATH, dsh is a sh
+  //    shim carrying its own node next to it (the idc_h20_33 layout)
+  {
+    const home = mkdtempSync(join(tmpdir(), 'rs-launch-f-'))
+    const pnpmBin = join(home, '.local/share/pnpm/bin')
+    mkdirSync(pnpmBin, { recursive: true })
+    writeFakeNode(join(pnpmBin, 'node'), '24.21.0')
+    writeFakeShimDsh(join(pnpmBin, 'dsh'))
+    const result = run(shell, launch, home)
+    check('finds the pnpm shim and launches (RS_LAUNCHED)',
+      result.stdout.includes('RS_LAUNCHED'), `${result.stdout} / ${result.stderr}`)
+    const log = join(home, '.dsh/remote-web.log')
+    check('the shim is exec\'d directly (its sh body runs, node never parses it)',
+      waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes(`FAKE_SHIM_DSH_OK web --port ${PORT} --no-open`)),
+      log)
+    check('no glob-no-match noise from this shell',
+      !result.stderr.includes('no matches found'), result.stderr)
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // 7. a pnpm shim whose managed node is older than 20 is refused before launch
+  {
+    const home = mkdtempSync(join(tmpdir(), 'rs-launch-g-'))
+    const pnpmBin = join(home, '.local/share/pnpm/bin')
+    mkdirSync(pnpmBin, { recursive: true })
+    writeFakeNode(join(pnpmBin, 'node'), '18.20.4')
+    writeFakeShimDsh(join(pnpmBin, 'dsh'))
+    const result = run(shell, launch, home)
+    check('refuses a pnpm shim under node 18 (RS_ERR_NODE_TOO_OLD)',
+      result.stdout.includes('RS_ERR_NODE_TOO_OLD'), `${result.stdout} / ${result.stderr}`)
+    check('nothing was launched',
+      !existsSync(join(home, '.dsh/remote-web.log')), 'log exists but should not')
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // 8. a relocated pnpm home is honored through $PNPM_HOME
+  {
+    const home = mkdtempSync(join(tmpdir(), 'rs-launch-h-'))
+    const pnpmHome = join(home, 'relocated-pnpm')
+    const pnpmBin = join(pnpmHome, 'bin')
+    mkdirSync(pnpmBin, { recursive: true })
+    writeFakeNode(join(pnpmBin, 'node'), '24.21.0')
+    writeFakeShimDsh(join(pnpmBin, 'dsh'))
+    const result = run(shell, launch, home, { PNPM_HOME: pnpmHome })
+    check('honors $PNPM_HOME when the default dirs are empty (RS_LAUNCHED)',
+      result.stdout.includes('RS_LAUNCHED'), `${result.stdout} / ${result.stderr}`)
+    const log = join(home, '.dsh/remote-web.log')
+    check('the relocated shim is the one launched',
+      waitFor(() => existsSync(log) && readFileSync(log, 'utf8').includes('FAKE_SHIM_DSH_OK web')),
       log)
     rmSync(home, { recursive: true, force: true })
   }

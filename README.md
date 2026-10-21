@@ -36,19 +36,21 @@ dsh plugin --profile web add <本仓库地址或本地路径>
 **远端（每台主机一次）：**
 
 ```bash
-# 1. 官方 dsh（部署与官方完全一致；用 nvm 的 node 安装，npm prefix 无写权限时用用户级 prefix）
-~/.nvm/versions/node/v24.20.0/bin/npm config set prefix ~/.npm-global \
-  && ~/.nvm/versions/node/v24.20.0/bin/npm install -g @deepseek-ai/dsh
-#（nvm 路径换成该机器实际的最新版本；没有 nvm 的机器用任意 npm 安装即可）
+# 1. 官方 dsh（推荐 pnpm 部署；非交互 ssh 的 PATH 看不到 pnpm 的 bin，
+#    引导脚本会按 $PNPM_HOME/bin → ~/.local/share/pnpm/bin → ~/Library/pnpm/bin 显式查找）
+pnpm add -g @deepseek-ai/dsh
+pnpm runtime set node 24 --global   # node 落在 pnpm 的 bin 里；旧版 pnpm 用 pnpm env use --global 24
 
-> **node 选择是 nvm 优先的**：nohup 启动脚本总是取 `~/.nvm` 里最新的 node 运行 dsh
-> （非交互 ssh 的 PATH 里常见过旧的系统 node），nvm 为空才退回系统 `node`，且低于
-> node 20 会拒绝启动并在状态条报错。dsh 通过选中的 node 显式启动，不经过 shebang。
-> **dsh 的查找同样覆盖 nvm**：按 非交互 PATH → `~/.nvm` 里最新 → `~/.npm-global/bin/dsh`
-> 的顺序找，所以直接用 nvm 的 npm 默认 prefix `npm install -g @deepseek-ai/dsh`
-> （装进 `~/.nvm/versions/node/<版本>/bin/`）也可以，不强制 `~/.npm-global`。
-> 引导脚本是 POSIX sh 且不使用 shell 通配（nvm 查找走 `find`），登录 shell 是
-> bash / zsh / dash 均已实测等价，也不依赖远端任何 shell 初始化文件。
+> **pnpm 的 dsh 是 `#!/bin/sh` shim**：node 与真实入口的绝对路径在安装时写死在 shim 里，
+> 所以引导脚本对它**直接执行**（喂给 node 会语法错误），并优先用 shim 旁边那个 node 做
+> 版本检查。npm / nvm 部署仍然兼容（JS 入口 + 显式 node 启动），查找顺序：ssh PATH →
+> pnpm bin → `~/.nvm` 里最新 → `~/.npm-global`。
+> **node 选择是 nvm 优先**：nohup 启动脚本总是取 `~/.nvm` 里最新的 node 运行 dsh
+> （非交互 ssh 的 PATH 里常见过旧的系统 node），nvm 为空才看 pnpm 的 node，再退回系统
+> `node`，且低于 node 20 会拒绝启动并在状态条报错。dsh 通过选中的 node 显式启动（pnpm
+> shim 除外——它自己解析 node，不经过 shebang）。引导脚本是 POSIX sh 且不使用 shell 通配
+> （nvm 查找走 `find`），登录 shell 是 bash / zsh / dash 均已实测等价，也不依赖远端任何
+> shell 初始化文件——LDAP 账号 `.zshrc` 里才有的 PATH 导出同样不需要。
 
 # 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
 git clone <本仓库地址> ~/.dsh-remote-ssh
@@ -168,7 +170,7 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 
 ```bash
 npm install   # react/react-dom/jsdom，仅为测试
-npm test      # host-pending + registry + client-smoke
+npm test      # host-pending + registry + launch-shells + client-smoke
 ```
 
 已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer
