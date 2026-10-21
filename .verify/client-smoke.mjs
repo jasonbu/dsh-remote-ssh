@@ -900,10 +900,19 @@ check('an idle session row renders no dot at all',
   !idleSessionHtml.includes('border-radius:50%'), idleSessionHtml)
 exported.statusStore.setViewing(null)
 
-// A label change re-registers exactly that row; everything else stays put.
+// A label change re-registers exactly that row's LIST entry. Its `main` seat
+// stays registered: ui-layout subscribes to the `main` registry and resets
+// `activePanelId` to the Conversation the moment a key it holds goes missing
+// (`retainMainPanels`), so a dispose+register pair on the ACTIVE row's seat
+// threw the operator out of the remote view — the reported "clicking a row
+// below jumps back up to the local session".
 const renamed = JSON.parse(JSON.stringify(detailHosts))
 renamed[0].detail.workspaces[0].title = 'code-repo-all-v2'
 const midCount = registered.length
+const midMainRows = registered.filter(row => row.options.name === 'main'
+  && String(row.options.key).startsWith('remote-ssh:'))
+const midPanelRows = registered.filter(row => row.options.name === 'sidebar.panellist'
+  && String(row.options.id).startsWith('remote-ssh:'))
 exported.statusStore.setHosts(renamed)
 const afterRename = registered.filter(row => row.options.name === 'sidebar.panellist'
   && String(row.options.id).startsWith('remote-ssh:'))
@@ -911,8 +920,38 @@ check('a renamed workspace re-registers under the new label',
   afterRename.some(row => row.options.label === 'code-repo-all-v2 @ GPU01')
   && !afterRename.some(row => row.options.label === 'code-repo-all @ GPU01'),
   JSON.stringify(afterRename.map(row => row.options.label)))
-check('...while session rows keep their registration', registered.length === midCount,
+const afterMainRows = registered.filter(row => row.options.name === 'main'
+  && String(row.options.key).startsWith('remote-ssh:'))
+check('...without disposing or replacing a single main seat',
+  afterMainRows.length === midMainRows.length
+  && afterMainRows.every((row, index) => row === midMainRows[index]),
+  `${afterMainRows.length} vs ${midMainRows.length}`)
+check('...and remounting only the renamed row\'s list entry',
+  afterRename.length === midPanelRows.length
+  && afterRename.filter(row => !midPanelRows.includes(row)).length === 1
+  && midPanelRows.filter(row => !afterRename.includes(row)).length === 1,
+  `${afterRename.filter(row => !midPanelRows.includes(row)).length} new / ${midPanelRows.filter(row => !afterRename.includes(row)).length} gone`)
+
+// A failed status read keeps the projections: blanking them would unregister
+// every fused seat, and the layout resets the active panel when a seat it holds
+// disappears — one failed poll would end a working remote view.
+const beforeFailure = exported.statusStore.getSnapshot()
+exported.statusStore.setFailed()
+const afterFailure = exported.statusStore.getSnapshot()
+check('a failed status read keeps the last rows and marks them stale',
+  afterFailure.failed === true
+  && afterFailure.rows.length === beforeFailure.rows.length
+  && afterFailure.hosts === beforeFailure.hosts
+  && afterFailure.totals === beforeFailure.totals,
+  JSON.stringify({ failed: afterFailure.failed, rows: afterFailure.rows.length }))
+check('...so a failure unregisters nothing either',
+  registered.filter(row => row.options.name === 'main'
+    && String(row.options.key).startsWith('remote-ssh:')).every(row => afterMainRows.includes(row))
+  && registered.filter(row => row.options.name === 'sidebar.panellist'
+    && String(row.options.id).startsWith('remote-ssh:')).every(row => afterRename.includes(row))
+  && registered.length === midCount,
   `${registered.length} vs ${midCount}`)
+exported.statusStore.setHosts(detailHosts)
 
 // Rows whose peer data disappears unregister; nothing throws.
 exported.statusStore.setHosts([])
