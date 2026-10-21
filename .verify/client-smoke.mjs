@@ -271,7 +271,9 @@ console.log('4. React rendering')
 const iconHtml = ReactDOMServer.renderToStaticMarkup(
   React.createElement(rail.component, { size: 16, active: true }),
 )
-check('rail icon renders an <svg>', iconHtml.startsWith('<svg'), iconHtml.slice(0, 60))
+// The wide row now also carries its group-fold action; the globe need not be
+// the root node, but must remain the plugin-marked SVG inside that fragment.
+check('rail icon renders its marked globe <svg>', /<svg\b[^>]*data-dsh-remote-glyph=""/u.test(iconHtml), iconHtml.slice(0, 160))
 check('rail icon renders no text label', !/>[^<]*远程/u.test(iconHtml), iconHtml)
 check('no session-state badge while nothing is known', !iconHtml.includes('data-dsh-remote-badge'), iconHtml.slice(0, 80))
 // ...but the row marker is on the glyph in EVERY state, which is what lets the

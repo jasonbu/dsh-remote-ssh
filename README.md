@@ -89,6 +89,8 @@ EOF
 3. 首次配对：`ssh <别名> tail ~/.dsh/remote-web.log` 取 `?token=…` URL，粘进 ⚙ 设置行
    →「配对」。cookie 30 天有效；远端重启后 cookie 仍在，只有过期才需要重新配对。
 4. 之后侧边栏出现 `工作区 @ 主机` 行，**默认折叠**，行尾带会话数：
+   - 「远程」父行右侧的**折叠 / 展开**可收起或恢复整组远端条目，为下方本地工作区腾出空间；
+     状态自动记住，不改变各工作区原来的展开状态，也不关闭或刷新已打开的远端页面。
    - 点**工作区行** → 折叠/展开其下的会话行（与本地「工作区」列表的折叠一致；展开状态
      记在 localStorage，下次打开还是你上次的样子）；
    - 展开后点**会话行** → 整页切到该远端并**直接打开那个会话**（`?rs-open=` 深链，由远端
@@ -171,7 +173,7 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 
 ```bash
 npm install   # react/react-dom/jsdom，仅为测试
-npm test      # host-pending + registry + launch-shells + client-smoke
+npm test      # host-pending + registry + launch-shells + client-smoke + group-fold
 ```
 
 已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer
