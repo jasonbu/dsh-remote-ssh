@@ -1185,6 +1185,129 @@ const fullscreenBar = ReactDOMServer.renderToStaticMarkup(
   React.createElement(exported.RemoteWorkspace, takeoverProps))
 check('a native fullscreen macOS window keeps its spacing', !fullscreenBar.includes('76.667px'))
 
+// ── 6d. The Desktop shell hands the remote to the app's Browser tab ─────────
+// This overlay's own iframe cannot carry the remote's `SameSite=Strict` session
+// cookie from `dsh-app://app`, and the remote authenticates every request with
+// it. The app's own Browser tab is an Electron `<webview>` in this shell — its
+// own top-level context with its own cookie jar — so the overlay hands the URL
+// over and becomes that tab's launcher.
+console.log('')
+console.log('6d. Desktop shell: hand-off to the app Browser tab')
+
+const tabCalls = []
+const tabCtx = serviceName => ({
+  get: name => name === serviceName
+    ? { openTab: (kind, options) => { tabCalls.push({ kind, options }) } }
+    : undefined,
+})
+// A static render runs no effects, so the takeover's persisted host selection is
+// what makes it resolve a target at all. Section 6 swapped the global window for
+// the jsdom one, so that is the localStorage in play from here on.
+dom.window.localStorage.setItem('dsh-remote-ssh:active', 'jsdom')
+delete dom.window.document.documentElement.dataset.platform
+check('a plain browser page is not the Desktop shell', exported.isDesktopShell() === false)
+dom.window.document.documentElement.dataset.platform = 'darwin'
+check('the Desktop shell is recognised by its preload marker', exported.isDesktopShell() === true)
+check('the tab service is read from sidebarRightTabs',
+  exported.sidebarTabService(tabCtx('sidebarRightTabs')) !== null)
+check('...and falls back to sidebarRight', exported.sidebarTabService(tabCtx('sidebarRight')) !== null)
+check('a composition with no right sidebar has no tab service',
+  exported.sidebarTabService({ get: () => undefined }) === null
+  && exported.sidebarTabService(undefined) === null)
+check('a URL opens as a browser tab with its params',
+  exported.openInBrowserTab(tabCtx('sidebarRightTabs'), 'http://127.0.0.1:3101/?token=t') === true
+  && tabCalls.length === 1 && tabCalls[0].kind === 'browser'
+  && tabCalls[0].options.params.url === 'http://127.0.0.1:3101/?token=t'
+  && tabCalls[0].options.revealIfOpened === true,
+  JSON.stringify(tabCalls))
+check('a service that refuses the tab reports failure instead of throwing',
+  exported.openInBrowserTab({ get: () => ({ openTab: () => { throw new Error('no session') } }) }, 'u') === false)
+check('no service means nothing was opened',
+  exported.openInBrowserTab({ get: () => undefined }, 'u') === false)
+const launcherBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace,
+    Object.assign({}, takeoverProps, { ctx: tabCtx('sidebarRightTabs') })))
+check('the Desktop takeover renders the launcher, not a remote iframe',
+  !launcherBar.includes('<iframe') && launcherBar.includes('远端界面在右侧'), launcherBar.slice(0, 240))
+const inlineBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('without the tab service the overlay keeps its own iframe',
+  inlineBar.includes('<iframe'), inlineBar.slice(0, 240))
+delete dom.window.document.documentElement.dataset.platform
+
+// ── 6e. The Desktop shell's leased guest view ───────────────────────────────
+// The preferred Desktop form: a sandboxed Electron <webview> the main process
+// approves by lease, carrying the remote session in its own cookie jar and
+// filling this overlay, so the remote UI is the only sidebar on screen.
+console.log('')
+console.log('6e. Desktop shell: leased guest view')
+
+const fakeBridge = { acquire: async () => ({ lease: 'lease-7', partition: 'dsh-sidebar-browser-x' }), release: async () => {} }
+delete globalThis.dshDesktop
+check('no guest bridge outside the Desktop shell', exported.desktopGuestBridge() === null)
+globalThis.dshDesktop = { protocolVersion: 2, browser: fakeBridge }
+check('a bridge of another protocol version is refused', exported.desktopGuestBridge() === null)
+globalThis.dshDesktop = { protocolVersion: 1, browser: {} }
+check('a bridge without acquire/release is refused', exported.desktopGuestBridge() === null)
+globalThis.dshDesktop = { protocolVersion: 1, browser: fakeBridge }
+check('the preload bridge is recognised', exported.desktopGuestBridge() === fakeBridge)
+
+const leasesTaken = []
+const leasesReleased = []
+const guestBridge = {
+  acquire: async workspaceKey => {
+    leasesTaken.push(workspaceKey)
+    return { lease: 'lease-7', partition: 'dsh-sidebar-browser-x' }
+  },
+  release: async lease => { leasesReleased.push(lease) },
+}
+const guestHost = dom.window.document.createElement('div')
+dom.window.document.body.appendChild(guestHost)
+let guestReady = 0
+const guestProps = url => ({
+  bridge: guestBridge,
+  workspaceKey: 'remote-ssh:h1',
+  url,
+  onReady: () => { guestReady += 1 },
+})
+const guestRoot = ReactDOMClient.createRoot(guestHost)
+guestRoot.render(React.createElement(exported.GuestFrame, guestProps('http://127.0.0.1:3101/?token=t')))
+check('the guest element attaches', await until(() => guestHost.querySelector('webview') !== null))
+const guestElement = guestHost.querySelector('webview')
+check('the lease is requested for this host', leasesTaken.join(',') === 'remote-ssh:h1', JSON.stringify(leasesTaken))
+check('the guest starts at the lease bootstrap address the main process approves',
+  guestElement.getAttribute('src') === 'about:blank#lease-7'
+  && guestElement.getAttribute('name') === 'lease-7'
+  && guestElement.getAttribute('partition') === 'dsh-sidebar-browser-x'
+  && guestElement.getAttribute('data-sidebar-browser-frame') === 'webview',
+  guestElement.outerHTML.slice(0, 200))
+check('nothing navigates before dom-ready', !String(guestElement.getAttribute('src')).includes('127.0.0.1'))
+guestElement.dispatchEvent(new dom.window.Event('dom-ready'))
+check('the guest navigates to the target after dom-ready',
+  guestElement.getAttribute('src') === 'http://127.0.0.1:3101/?token=t' && guestReady === 1,
+  guestElement.getAttribute('src'))
+guestRoot.render(React.createElement(exported.GuestFrame, guestProps('http://127.0.0.1:3101/?rs-open=s1')))
+check('a new target re-navigates the same guest',
+  await until(() => guestElement.getAttribute('src') === 'http://127.0.0.1:3101/?rs-open=s1'),
+  guestElement.getAttribute('src'))
+guestRoot.unmount()
+check('unmounting releases the lease', await until(() => leasesReleased.length === 1), JSON.stringify(leasesReleased))
+check('unmounting removes the guest element', guestHost.querySelector('webview') === null)
+guestHost.remove()
+
+// With a bridge available the Desktop takeover picks the guest view, so no
+// iframe is rendered at all.
+dom.window.document.documentElement.dataset.platform = 'darwin'
+const guestBar = ReactDOMServer.renderToStaticMarkup(
+  React.createElement(exported.RemoteWorkspace, takeoverProps))
+check('the Desktop takeover uses the guest view instead of an iframe',
+  !guestBar.includes('<iframe'), guestBar.slice(0, 240))
+check('the takeover names the live form', guestBar.includes('· 沙箱视图'), guestBar.slice(0, 320))
+check('an unpaired handed-off host is told where the token goes',
+  guestBar.includes('还没有远端的会话 cookie'), guestBar.slice(0, 320))
+dom.window.document.documentElement.dataset.platform = 'darwin'
+delete globalThis.dshDesktop
+
 console.log('')
 if (failures.length > 0) {
   console.error(`${failures.length} check(s) failed:`)

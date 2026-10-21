@@ -104,6 +104,10 @@ EOF
    隧道断线自动重连（1s→30s 退避）；**远端重启会自愈**——隧道子进程随重启断掉，重连后
    重新探测，服务没起来就自动再拉一次。只有「人为停掉服务但机器和隧道还活着」的情况
    不复活，留到下一次显式「起隧道」。
+6. 顶部主机标签采用**按主机保活、首次访问才加载**：来回切换、返回本地、打开/取消添加编辑表单，
+   都只显示/隐藏原来的 Desktop webview 或 Web iframe，不重建页面，保留会话、草稿和滚动位置。
+   ⚙「重载」只重载当前主机；只有实际探测到离线后恢复才自动重试该主机。删除主机、更改其地址、
+   切换承载方式或卸载插件会释放相应视图。后台已打开的页面仍会占用内存并维持自己的连接。
 
 ### 一条硬规则：远端必须是本地回环端口
 
@@ -173,7 +177,7 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 
 ```bash
 npm install   # react/react-dom/jsdom，仅为测试
-npm test      # host-pending + registry + launch-shells + client-smoke + group-fold
+npm test      # host-pending + registry + launch-shells + client-smoke + keepalive + group-fold
 ```
 
 已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer

@@ -42,9 +42,9 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/client-smoke.mjs && node .verify/group-fold.mjs",
+    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/client-smoke.mjs && node .verify/keepalive.mjs && node .verify/group-fold.mjs",
     "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs",
-    "test:client": "node .verify/client-smoke.mjs && node .verify/group-fold.mjs"
+    "test:client": "node .verify/client-smoke.mjs && node .verify/keepalive.mjs && node .verify/group-fold.mjs"
   },
   "devDependencies": {
     "jsdom": "^29.1.1",
