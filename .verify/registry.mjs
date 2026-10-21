@@ -122,6 +122,37 @@ retryTunnels.stop(retryHost.id)
 check('an explicit stop resets the one-shot bootstrap window',
   retryRecord.bootstrapped === false && retryRecord.desired === false)
 
+// The same re-arm must happen on an explicit start that arrives while the ssh
+// child is still alive: after a remote reboot the tunnel auto-reconnects on
+// its own (new child, same record) and the service stays down — a start()
+// that kept the latch would probe once, see `bootstrapped`, and never launch
+// again. This is the exact "host unreachable after a reboot" failure shape.
+const relaunchRegistry = new Registry(join(dir, 'relaunch.json'))
+relaunchRegistry.upsert({ name: 'RL', ssh: { alias: 'no-such-host-rl' } })
+const relaunchTunnels = new TunnelManager(relaunchRegistry)
+const relaunchHost = relaunchRegistry.read()[0]
+const relaunchRecord = relaunchTunnels.ensure(relaunchHost)
+relaunchRecord.bootstrapped = true
+relaunchRecord.child = { exitCode: null, kill() {} }
+relaunchTunnels.start(relaunchHost.id)
+check('an explicit start re-arms the bootstrap window on a live tunnel',
+  relaunchRecord.bootstrapped === false && relaunchRecord.desired === true)
+
+// Each new ssh child re-arms the bootstrap as well: a reboot kills the tunnel
+// and the service together, and the reconnect that follows must be allowed to
+// relaunch the remote — the "explicit start only" rule is for services the
+// operator stopped while the tunnel stayed alive.
+const eraRegistry = new Registry(join(dir, 'era.json'))
+eraRegistry.upsert({ name: 'ERA', ssh: { alias: 'no-such-host-era' } })
+const eraTunnels = new TunnelManager(eraRegistry)
+const eraHost = eraRegistry.read()[0]
+const eraRecord = eraTunnels.ensure(eraHost)
+eraRecord.bootstrapped = true
+eraTunnels.spawnChild(eraRecord)
+check('a new ssh child re-arms the bootstrap window (reconnect era)',
+  eraRecord.bootstrapped === false && eraRecord.child !== null)
+eraTunnels.stop(eraHost.id)
+
 // ── 4. The remote launch command ────────────────────────────────────────────
 console.log('')
 console.log('4. remote launch command')
