@@ -86,8 +86,19 @@ EOF
    ProxyJump / ProxyCommand / cloudflared 链）。本地端口留空自动分配（3100–3199）。
 2. 首次连接：插件起隧道 → 探测远端端口 → 没有服务就 `nohup` 拉起 → 等就绪（状态条
    从「连接中」变「已连通」，约 10–20 秒）。
-3. 首次配对：`ssh <别名> tail ~/.dsh/remote-web.log` 取 `?token=…` URL，粘进 ⚙ 设置行
-   →「配对」。cookie 30 天有效；远端重启后 cookie 仍在，只有过期才需要重新配对。
+3. **SSH 自动配对**：Desktop 沙箱视图的主文档确实返回同源 HTTP 401 后，插件用该主机
+   已登记的 SSH 别名，只读筛选 `~/.dsh/remote-web.log` 中含配对 URL 的行（最多回传 64 KiB），
+   不会因启动后普通日志很多而丢掉启动链接；取**匹配远端端口的最新配对 URL**
+   中的 token，交给原来的本地转发地址换 Cookie。Web iframe 只在首次尚未配对且探测到认证页时
+   自动尝试；已有配对标记的 Web 主机不会因 Host 的匿名探测返回 401 就重复配对。
+   - 每台主机的地址 / SSH 身份在当前本地界面生命周期内**最多自动尝试一次**；SSH 限时 10 秒，
+     不轮询日志。失败、切走或手动填写 token 后不连续重试，也不让迟到结果覆盖另一个主机。
+   - ⚙ 设置行的「**SSH 配对**」可显式重取（服务端有 10 秒冷却）；仍可粘贴 token / 完整 URL
+     后点「配对」。普通 URL 主机没有 SSH 自动读取；远端未把启动链接写到上述日志时仍需手动配对。
+   - token 只短暂存在内存，不存配置或 localStorage，不回显远端原始日志 / SSH 错误。
+     敏感读取接口还需本地主控的 owner 身份认证，不能只凭回环访问。
+   - Web 浏览器通常保留持久 Cookie；Desktop 当前 guest 分区只活到本地应用退出，因此重开后
+     通过上述 SSH 流程重新配对。这是恢复登录，不是把 guest Cookie 改成了持久化存储。
 4. 之后侧边栏出现 `工作区 @ 主机` 行，**默认折叠**，行尾带会话数：
    - 「远程」父行右侧的**折叠 / 展开**可收起或恢复整组远端条目，为下方本地工作区腾出空间；
      状态自动记住，不改变各工作区原来的展开状态，也不关闭或刷新已打开的远端页面。
@@ -177,7 +188,7 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 
 ```bash
 npm install   # react/react-dom/jsdom，仅为测试
-npm test      # host-pending + registry + launch-shells + client-smoke + keepalive + group-fold
+npm test      # host-pending + registry + launch-shells + ssh-token + client-smoke + keepalive + group-fold + auto-pair
 ```
 
 已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer

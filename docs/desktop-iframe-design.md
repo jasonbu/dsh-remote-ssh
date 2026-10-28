@@ -1,7 +1,7 @@
 # Desktop 远程访问设计：低侵入优先，统一 iframe 为备选
 
-> 状态：设计与实现边界记录。原生 guest / Web iframe、按主机保活及整组折叠已实现，并有模拟回归覆盖；尚未完成 Electron 端到端验收。后文 relay 仅为未采用、未实现的备选。
-> 核对环境：DSH Desktop 0.2.1-rc.2、dsh-server-hub 0.3.0-beta.1。
+> 状态：设计与实现边界记录。原生 guest / Web iframe、按主机保活、整组折叠及 SSH 自动恢复配对已实现，并有模拟回归覆盖；尚未完成 Electron 端到端验收。后文 relay 仅为未采用、未实现的备选。
+> 首次接口核对环境：DSH Desktop 0.2.1-rc.2、dsh-server-hub 0.3.0-beta.1；SSH 自动配对另核对 Desktop 0.2.1-rc.3 的 Connection 鉴权与 launch token 可复用语义。
 > 最新取舍：用户优先要求远端独立、保持现有体验、原生 Desktop 可访问，而不是强制两端使用 iframe。因此优先采用本节的原生 guest/webview 方案；后文 relay 仅保留为严格统一 iframe 的备选，不计划部署。
 
 ## 0. 当前推荐：只适配本地承载层
@@ -44,11 +44,20 @@
 
 这些不是换一个前端标签就能消除的限制：
 
-- [partition 创建](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/lib/main.js#L10490-L10535>) 没有 `persist:` 前缀，只在 Desktop 进程内复用 cookie。退出并重启 Desktop 后需重新配对；不能把 localStorage 的“以前提交过 token”当作仍已登录，也不默认保存 token 自动重放。
+- [partition 创建](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/lib/main.js#L10490-L10535>) 没有 `persist:` 前缀，只在 Desktop 进程内复用 cookie。退出并重启 Desktop 后 cookie 消失；SSH 管理的主机现在可以按下节自动重取 token 配对，但这不等于持久化 guest Cookie。不能把 localStorage 的“以前提交过 token”当作仍已登录，也不持久保存 token 自动重放。
 - [guest 会话策略](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/lib/main.js#L10623-L10646>) 明确阻止下载、拒绝权限请求；普通文本输入/操作与程序化剪贴板、通知、下载等能力不能混为一谈。无法承诺完整等同 Chrome App。
 - bridge 的 acquire 参数只是稳定的存储账户字符串，不要求本地真实工作区。现有 `remote-ssh:<hostId>` 可用，无需伪造本地目录；目标更换时应同时考虑账户隔离。
 
 如果“完整下载能力、持久登录、完整浏览器权限”也是不可退让的要求，Web + Chrome App 是现成路径；若必须全部在原生 Desktop 内，需要上游公开相应的受控浏览器能力，再由本地插件接入，而不是绕过沙箱或修改远端。
+
+### SSH 自动恢复配对（已实现）
+
+- [Node 侧敏感读取](<../lib/index.js>) 只接受已登记主机 ID 和一致的本地 URL，沿用其 SSH alias，执行固定的 `LC_ALL=C grep -aE 'https?://.*[?&]token=' "$HOME/.dsh/remote-web.log" | tail -c 65536`，先筛选链接再限制输出，避免运行久了普通日志淹没启动链接。只提取最后一个匹配远端端口、回环地址与根路径的配对 URL 中的 token，绝不把日志 URL 用作浏览器导航目标。
+- [客户端触发](<../lib/client.js>) 以原生 guest 自己提交的同源主文档 HTTP 401 为准；Host 的匿名探测看不到 guest Cookie，不能触发已登录 guest 反复配对。Web iframe 仅首次尚无配对标记且探测到认证页时自动尝试，无法跨源读取其 HTTP 状态。
+- 每个主机地址 / SSH 身份在当前界面生命周期内最多自动读取一次。SSH 限时 10 秒、限制输出；同主机并发合并，完成后有 10 秒冷却，token 不缓存到注册表或 localStorage。失败保留手工入口与「SSH 配对」显式重试，不循环读日志或重启服务。
+- 新敏感接口复用官方 `connection.admit(request)` 且要求 owner 身份；仅回环访问不足以放行。未知鉴权接口 fail closed。响应 `no-store`，错误不带原始 stdout / stderr。
+- 切换主机、返回本地、打开表单、删改主机或切换承载后，旧读取结果不会复活；手动输入和手工配对优先。原生 401 页面即使触发 `did-finish-load` 也不算认证成功。
+- 官方 launch token 在同一远端进程内可复用，重启远端后须读取最新日志。远端服务若不把配对链接写入上述固定日志，或 SSH / 日志权限有问题，仍需手动输入。此方案不要求改远端，不等于自动化已完成真实 Electron / Cookie / WS 端到端验收。
 
 以下章节是前一阶段“严格两端都用 iframe”的方案，仅供备选。
 
@@ -221,4 +230,4 @@ Connection 接口要做明确版本适配：当前版本使用 `admit`，旧版�
 
 第三方插件如果写死根路径 `/api/...`、绝对目标地址、service-worker scope 或 frame 禁止策略，不保证仅靠目录代理兼容；应失败可见、逐项适配，不能把逃逸请求偷偷落到主控根 API。
 
-relay 部分仅为架构核对与备选设计，未实现、未部署。当前六组回归覆盖 Host、Registry、启动 shell、客户端、按主机保活与整组折叠；它们是模拟验证，既不证明 relay 方案可用，也不替代 Electron 端到端验收。
+relay 部分仅为架构核对与备选设计，未实现、未部署。当前八组回归覆盖 Host、Registry、启动 shell、客户端、按主机保活、整组折叠、SSH token 安全读取与自动配对竞态；它们是模拟验证，既不证明 relay 方案可用，也不替代 Electron 端到端验收。
