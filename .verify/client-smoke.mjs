@@ -1304,7 +1304,7 @@ check('the Desktop takeover uses the guest view instead of an iframe',
   !guestBar.includes('<iframe'), guestBar.slice(0, 240))
 check('the takeover names the live form', guestBar.includes('· 沙箱视图'), guestBar.slice(0, 320))
 check('an unpaired handed-off host is told where the token goes',
-  guestBar.includes('还没有远端的会话 cookie'), guestBar.slice(0, 320))
+  guestBar.includes('认证尚未确认') && guestBar.includes('token 粘到设置里'), guestBar.slice(0, 320))
 dom.window.document.documentElement.dataset.platform = 'darwin'
 delete globalThis.dshDesktop
 

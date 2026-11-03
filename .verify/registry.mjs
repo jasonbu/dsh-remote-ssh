@@ -98,7 +98,19 @@ check('a v1 registry reads back as manual hosts',
 // ── 3. Tunnel manager public surface ────────────────────────────────────────
 console.log('')
 console.log('3. tunnel manager')
-const tunnels = new TunnelManager(registry)
+const { EventEmitter } = await import('node:events')
+const offlineOptions = {
+  probe: async () => ({ ready: false, reachable: false }),
+  capture: async () => ({ code: 0, stdout: 'RS_ERR_DSH_NOT_FOUND\n', stderr: '' }),
+  spawn: () => {
+    const child = new EventEmitter()
+    child.exitCode = null
+    child.stderr = new EventEmitter()
+    child.kill = () => { child.exitCode = 0; child.emit('close', 0) }
+    return child
+  },
+}
+const tunnels = new TunnelManager(registry, offlineOptions)
 check('an unknown host has no tunnel state', tunnels.state('nope') === undefined)
 await throws('starting an unknown host throws', () => tunnels.start('nope'), 'unknown host')
 const manualHost = edited.find(row => row.name === 'Manual')
@@ -114,7 +126,7 @@ check('a manual host reports a resting tunnel state',
 // failed across every later start ("remote has no dsh on PATH" forever).
 const retryRegistry = new Registry(join(dir, 'retry.json'))
 retryRegistry.upsert({ name: 'R', ssh: { alias: 'r' } })
-const retryTunnels = new TunnelManager(retryRegistry)
+const retryTunnels = new TunnelManager(retryRegistry, offlineOptions)
 const retryHost = retryRegistry.read()[0]
 const retryRecord = retryTunnels.ensure(retryHost)
 retryRecord.bootstrapped = true
@@ -129,7 +141,7 @@ check('an explicit stop resets the one-shot bootstrap window',
 // again. This is the exact "host unreachable after a reboot" failure shape.
 const relaunchRegistry = new Registry(join(dir, 'relaunch.json'))
 relaunchRegistry.upsert({ name: 'RL', ssh: { alias: 'no-such-host-rl' } })
-const relaunchTunnels = new TunnelManager(relaunchRegistry)
+const relaunchTunnels = new TunnelManager(relaunchRegistry, offlineOptions)
 const relaunchHost = relaunchRegistry.read()[0]
 const relaunchRecord = relaunchTunnels.ensure(relaunchHost)
 relaunchRecord.bootstrapped = true
@@ -144,7 +156,7 @@ check('an explicit start re-arms the bootstrap window on a live tunnel',
 // operator stopped while the tunnel stayed alive.
 const eraRegistry = new Registry(join(dir, 'era.json'))
 eraRegistry.upsert({ name: 'ERA', ssh: { alias: 'no-such-host-era' } })
-const eraTunnels = new TunnelManager(eraRegistry)
+const eraTunnels = new TunnelManager(eraRegistry, offlineOptions)
 const eraHost = eraRegistry.read()[0]
 const eraRecord = eraTunnels.ensure(eraHost)
 eraRecord.bootstrapped = true
@@ -161,31 +173,23 @@ check('it launches the official dsh web on the requested port',
   launch.includes('web --port 3085 --no-open'), launch)
 check('it detaches with nohup and no service manager',
   launch.includes('nohup') && !launch.includes('systemctl'), launch)
-check('dsh discovery covers the ssh PATH, pnpm bins, the nvm tree, and ~/.npm-global',
-  launch.includes('command -v dsh') && launch.includes('$PNPM_HOME/bin/dsh')
-    && launch.includes('.local/share/pnpm/bin/dsh') && launch.includes('Library/pnpm/bin/dsh')
-    && launch.includes('-path "*/bin/dsh"') && launch.includes('.npm-global/bin/dsh'), launch)
-check('the nvm dsh lookup only runs when the ssh PATH and pnpm bins have no dsh',
-  launch.indexOf('command -v dsh') < launch.indexOf('*/bin/dsh')
-    && launch.indexOf('$PNPM_HOME/bin/dsh') < launch.indexOf('*/bin/dsh')
-    && launch.indexOf('*/bin/dsh') < launch.indexOf('.npm-global/bin/dsh'), launch)
-check('it reports a missing dsh instead of failing silently',
-  launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_LAUNCHED'), launch)
-check('node discovery is nvm-first, pinned to bin/ executables',
-  launch.includes('-path "*/bin/node"') && launch.includes('sort -V | tail -1'), launch)
-check('the system node is only the fallback, not the source',
-  launch.indexOf('*/bin/node') < launch.indexOf('command -v node'), launch)
-check('nvm lookups use quoted find patterns, never a shell glob (zsh-safe)',
-  !launch.includes('versions/node/*')
-    && launch.includes('-path "*/bin/dsh"') && launch.includes('-path "*/bin/node"'), launch)
-check('it refuses to launch under a node older than 20',
-  launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'), launch)
-check('an npm-era dsh (JS entry) launches through the chosen node explicitly',
-  launch.includes('nohup "$NODE_BIN" "$DSH_BIN" web'), launch)
-check('a pnpm sh shim is detected by its first line and exec\'d directly',
-  launch.includes('head -n 1 "$DSH_BIN"') && launch.includes('"#!/bin/sh"')
-    && launch.includes('nohup "$DSH_BIN" web')
-    && launch.indexOf('nohup "$DSH_BIN" web') !== launch.indexOf('nohup "$NODE_BIN" "$DSH_BIN" web'), launch)
+check('discovery uses the loaded shell PATH with no guessed install paths',
+  launch.includes('command -v dsh') && launch.includes('command -v node')
+    && !launch.includes('.nvm') && !launch.includes('PNPM_HOME') && !launch.includes('npm-global'))
+check('the configured shell loads the proper rc environment',
+  launch.includes('"$SHELL" -lic') && launch.includes('"$SHELL" -ic') && launch.includes('"$SHELL" -lc'))
+check('launch reports explicit missing binary and unsupported command markers',
+  launch.includes('RS_ERR_DSH_NOT_FOUND') && launch.includes('RS_ERR_NODE_NOT_FOUND')
+    && launch.includes('RS_ERR_COMMAND_UNSUPPORTED') && launch.includes('RS_LAUNCHED'))
+check('portable payload starts only after the configured shell exports PATH',
+  launch.includes('export PATH RS_DSH RS_NODE') && launch.includes('exec /bin/sh -c'))
+check('attempt logs preserve the shared pairing log and process exit status',
+  launch.includes('remote-web.log') && launch.includes('.exit') && launch.includes('.pid') && launch.includes('tee -a'))
+check('node older than 20 is refused', launch.includes('RS_ERR_NODE_TOO_OLD') && launch.includes('-lt 20'))
+relaunchTunnels.dispose()
+retryTunnels.dispose()
+eraTunnels.dispose()
+tunnels.dispose()
 
 // ── 5. Peer detail grouping ─────────────────────────────────────────────────
 console.log('')

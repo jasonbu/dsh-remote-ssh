@@ -36,22 +36,23 @@ dsh plugin --profile web add <本仓库地址或本地路径>
 **远端（每台主机一次）：**
 
 ```bash
-# 1. 官方 dsh（推荐 pnpm 部署；非交互 ssh 的 PATH 看不到 pnpm 的 bin，
-#    引导脚本会按 $PNPM_HOME/bin → ~/.local/share/pnpm/bin → ~/Library/pnpm/bin 显式查找）
+# 1. 官方 dsh（推荐 pnpm 部署；请确保远端交互 shell 的 PATH 能找到 dsh 和 node）
 pnpm add -g @deepseek-ai/dsh
 pnpm runtime set node 24 --global   # node 落在 pnpm 的 bin 里；旧版 pnpm 用 pnpm env use --global 24
+```
 
-> **pnpm 的 dsh 是 `#!/bin/sh` shim**：node 与真实入口的绝对路径在安装时写死在 shim 里，
-> 所以引导脚本对它**直接执行**（喂给 node 会语法错误），并优先用 shim 旁边那个 node 做
-> 版本检查。npm / nvm 部署仍然兼容（JS 入口 + 显式 node 启动），查找顺序：ssh PATH →
-> pnpm bin → `~/.nvm` 里最新 → `~/.npm-global`。
-> **node 选择是 nvm 优先**：nohup 启动脚本总是取 `~/.nvm` 里最新的 node 运行 dsh
-> （非交互 ssh 的 PATH 里常见过旧的系统 node），nvm 为空才看 pnpm 的 node，再退回系统
-> `node`，且低于 node 20 会拒绝启动并在状态条报错。dsh 通过选中的 node 显式启动（pnpm
-> shim 除外——它自己解析 node，不经过 shebang）。引导脚本是 POSIX sh 且不使用 shell 通配
-> （nvm 查找走 `find`），登录 shell 是 bash / zsh / dash 均已实测等价，也不依赖远端任何
-> shell 初始化文件——LDAP 账号 `.zshrc` 里才有的 PATH 导出同样不需要。
+> **远端 shell 决定环境，不猜安装位置**：启动时根据远端 `$SHELL`，zsh 使用 `zsh -lic`
+> （加载 `.zshrc` 等启动文件），bash 使用 `bash -ic`（加载 `.bashrc`），sh/dash 使用登录环境。
+> 不静态解析 rc，也不同时 source bashrc/zshrc；由 shell 执行其中的变量、条件和 nvm/pnpm 初始化，
+> 然后在所得 PATH 上解析 `dsh` / `node`。自定义安装位置只需正确加入对应 rc 的 PATH。
+> rc 会真正执行，可能有副作用；仅支持可信任的远端账号，需避免无终端时阻塞的交互操作。
+> 环境加载受限时保护，失败会明确报错，不静默换用另一套安装。
+> **pnpm 的 dsh 是 shell shim**，应直接执行，不能喂给 node。真实 DSH 可执行入口保留其 shebang/shim 行为，
+> 并将 shell 提供的 PATH 与环境传给进程及子工具。配置环境的 Node 低于 20 会拒绝启动；这只是最低检查，
+> 不保证任意 DSH 发行版或原生依赖与该运行时兼容。shell 函数或 alias 不是稳定的后台入口，
+> 应让真实可执行的 dsh/node 出现在 PATH 上。
 
+```bash
 # 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
 git clone <本仓库地址> ~/.dsh-remote-ssh
 #（克隆目标就是 ~/.dsh-remote-ssh 本身；用 tarball 则解压到该目录。
@@ -84,8 +85,10 @@ EOF
 
 1. 本地侧边栏点「远程」→「＋ 添加」→ 填 **SSH 别名**（`~/.ssh/config` 里的 Host，支持
    ProxyJump / ProxyCommand / cloudflared 链）。本地端口留空自动分配（3100–3199）。
-2. 首次连接：插件起隧道 → 探测远端端口 → 没有服务就 `nohup` 拉起 → 等就绪（状态条
-   从「连接中」变「已连通」，约 10–20 秒）。
+2. 首次连接：插件起隧道 → 识别远端 DSH → 没有服务就加载远端 shell 环境并 `nohup` 拉起 → 等就绪。
+   选中主机时分别显示 **SSH / 启动进程 / DSH / 配对**，不把 SSH 子进程存活当成 DSH 已就绪，
+   也不把 token 已提交当成配对已确认。启动失败显示固定分类的脱敏摘要，不回传原始 rc 输出、
+   SSH stderr 或日志；详细信息仍在远端日志。隧道仍存活但启动失败时可显式「重试启动」。
 3. **SSH 自动配对**：Desktop 沙箱视图的主文档确实返回同源 HTTP 401 后，插件用该主机
    已登记的 SSH 别名，只读筛选 `~/.dsh/remote-web.log` 中含配对 URL 的行（最多回传 64 KiB），
    不会因启动后普通日志很多而丢掉启动链接；取**匹配远端端口的最新配对 URL**
@@ -125,6 +128,22 @@ EOF
 远程 DSH 的会话 cookie 是 `HttpOnly; SameSite=Strict`，跨站 iframe 连 index.html 都取不到
 （401）。本插件管理的隧道天然满足回环要求；手动登记的地址也必须是 `127.0.0.1:<端口>`
 （frp 用户请用 stcp/xtcp + visitor）。详见上游 [docs/why-loopback.md](docs/why-loopback.md)。
+
+## 启动环境与故障定位
+
+插件只管理隧道和一次性后台引导，不是进程监督服务：远端进程失败后不会无限重启；
+请在修复环境或依赖后显式重试启动。HTTP 可访问、DSH 就绪、浏览器已认证是不同的判据。
+
+- **SSH**：连接建立阶段；不再仅凭本地 ssh 子进程存在就宣称服务可用。
+- **启动进程**：区分环境解析、启动、退出；已存在的服务标为外部/已有服务，不能假称由本次启动。
+- **DSH**：识别 DSH 响应后才就绪，普通 HTTP 服务响应不能代替 DSH 健康检查。
+- **配对**：以当前视图能观察到的认证结果为准；没有认证确认时显示未知/待确认，
+  localStorage 标记和 token 已提交都不是认证成功证明。
+
+若你的终端可执行 `dsh` 而引导失败，先确认该命令是 PATH 中的真实可执行文件，而不是仅在
+交互 shell 内存在的 alias/function，并检查对应 rc 在没有终端、stdin 为 EOF 时是否可以结束。
+启动摘要只返回固定错误分类（例如环境加载失败、原生依赖错误、端口冲突），不会复制整段日志；
+它用于指出下一步排查方向，不替代远端完整日志或发行包依赖验证。
 
 ## 配置
 
@@ -182,13 +201,15 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 
 ## 开发与测试
 
-无构建步骤：`lib/` 就是源码（改 `lib/index.js` 需重启 dsh web；改 `lib/client.js` 刷新页面
-即生效；改 `cordis.patch.yml` 热加载）。本地开发安装见上游
+本插件无独立构建步骤：`lib/` 就是源码。改 host 半面需重启对应 DSH 实例；client 半面
+还需由该实例重新生成/加载客户端插件产物并刷新现有 GUI，不能将编辑源码等同于已经更新当前页面。
+开发态自动更新需同时运行该 checkout 的客户端构建 watcher；`cordis.patch.yml` 的热加载依赖 profile 配置。
+本地开发安装见上游
 [docs/implementation.md](docs/implementation.md) 的源码安装一节。
 
 ```bash
 npm install   # react/react-dom/jsdom，仅为测试
-npm test      # host-pending + registry + launch-shells + ssh-token + client-smoke + keepalive + group-fold + auto-pair
+npm test      # host-pending + registry + launch-shells + startup + ssh-token + client-smoke + keepalive + group-fold + auto-pair
 ```
 
 已验证的端到端链路（macOS 控制器 → Linux 远端）：隧道启动 → 远端 nohup 引导 → v6 peer

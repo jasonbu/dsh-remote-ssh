@@ -42,8 +42,8 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/ssh-token.mjs && node .verify/client-smoke.mjs && node .verify/keepalive.mjs && node .verify/group-fold.mjs && node .verify/auto-pair.mjs",
-    "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/ssh-token.mjs",
+    "test": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/startup.mjs && node .verify/ssh-token.mjs && node .verify/client-smoke.mjs && node .verify/keepalive.mjs && node .verify/group-fold.mjs && node .verify/auto-pair.mjs",
+    "test:host": "node .verify/host-pending.mjs && node .verify/registry.mjs && node .verify/launch-shells.mjs && node .verify/startup.mjs && node .verify/ssh-token.mjs",
     "test:client": "node .verify/client-smoke.mjs && node .verify/keepalive.mjs && node .verify/group-fold.mjs && node .verify/auto-pair.mjs"
   },
   "devDependencies": {

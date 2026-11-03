@@ -96,6 +96,7 @@ let mounted = null
 let rows = []
 let requests = []
 let checks = 0
+let starts = []
 
 dom.window.setInterval = callback => {
   const id = ++intervalSequence
@@ -144,6 +145,11 @@ globalThis.fetch = async (input, init = {}) => {
     // This unauthenticated Host probe cannot see the guest's Cookie jar. A 401
     // here must NOT cause Desktop to pair again after a successful guest load.
     return response({ hostId: body.hostId ?? host?.id, url: body.url, loopback: true, reachable: true, status: 401, dshAuthRequired: true, elapsedMs: 1 })
+  }
+  if (/^\/api\/remote-ssh\/tunnels\/[^/]+\/start$/.test(url.pathname)) {
+    assert.equal(method, 'POST')
+    starts.push(url.pathname)
+    return response({ ok: true })
   }
   if (url.pathname === '/api/remote-ssh/hosts' && method === 'GET') return response({ hosts: rows })
   if (url.pathname === '/api/remote-ssh/peers/status') return response({ peers: {} })
@@ -217,6 +223,7 @@ function storedValues() {
 async function mount(options = {}) {
   await unmount()
   requests = []
+  starts = []
   dom.window.localStorage.clear()
   dom.window.localStorage.setItem('dsh-remote-ssh:active', A.id)
   if (options.paired === true) dom.window.localStorage.setItem(PAIRED(A.id), OLD_PAIRING_MARKER)
@@ -266,6 +273,7 @@ try {
   const a = frame()
   const lease = a.getAttribute('name')
   check('an anonymous Node 401 does not pair a fresh Desktop guest', requests.length === 0)
+  check('a persisted submission marker is not proof of current view authentication', !mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('认证已确认'))
   await navigate(a, 401, `about:blank#${lease}`)
   await navigate(a, 401, `${A.url}/`, { isMainFrame: false })
   await navigate(a, 401, 'http://127.0.0.1:3999/')
@@ -273,12 +281,17 @@ try {
   await navigate(a, 200)
   await finish(a)
   check('an authenticated 200 document needs no SSH token lookup', requests.length === 0)
+  check('only a committed native success confirms this view authentication', mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('认证已确认'))
+  await navigate(a, 200, 'http://127.0.0.1:3999/')
+  await finish(a)
+  check('a foreign-origin navigation revokes prior view auth evidence', !mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('认证已确认'))
   await navigate(a, 401, `${A.url}/?rs-open=s1`)
   check('a real same-origin 401 requests exactly its registered host and origin', requests.length === 1 && requests[0].id === A.id && requests[0].body.url === A.url)
   await navigate(a, 401)
   await probes()
   check('repeated 401 events and anonymous probes share a single pending attempt', requests.length === 1)
   await answer(0)
+  check('submitting a token is pending, not authenticated', mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('提交中（未确认）'))
   const automaticUrl = new URL(a.getURL())
   check('the token reaches only the local forwarded origin with the requested session', automaticUrl.origin === A.url && automaticUrl.searchParams.get('token') === FAKE_TOKEN && automaticUrl.searchParams.get('rs-open') === 's1' && a.getAttribute('name') === lease)
   await navigate(a, 200)
@@ -397,8 +410,33 @@ try {
   await setRows([changedSsh, B])
   await answer(0)
   check('changing SSH identity rejects an old lookup even when the local origin is unchanged', !ownLoads(aliasA).some(row => row.url.includes(FAKE_TOKEN)))
-  await navigate(aliasA, 401)
+  await ready()
+  const aliasReplacement = frame()
+  check('same-URL SSH identity edit retires the old guest and its lease', aliasReplacement !== aliasA && !aliasA.isConnected && releases.includes(aliasA.getAttribute('name')))
+  await navigate(aliasA, 200)
+  await finish(aliasA)
+  check('late old-identity callbacks cannot confirm the replacement view', !mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('认证已确认') && dom.window.localStorage.getItem(PAIRED(A.id)) === null)
+  await navigate(aliasReplacement, 401)
   check('a new alias and remote port receive a separate bounded attempt', requests.length === 2 && requests[1].identity.ssh.alias === changedSsh.ssh.alias && requests[1].identity.ssh.remotePort === changedSsh.ssh.remotePort)
+
+  await mount()
+  const submittedOld = frame()
+  await settings()
+  await typeToken('fake-old-endpoint-draft')
+  await click('配对')
+  await setRows([changedSsh, B])
+  await ready()
+  const submittedReplacement = frame()
+  check('editing SSH source during submission never transfers an old token to the new frame', submittedReplacement !== submittedOld && !ownLoads(submittedReplacement).some(row => row.url.includes('token=')) && tokenInput().value === '')
+  await navigate(submittedOld, 200)
+  await finish(submittedOld)
+  check('old submitted endpoint cannot create a pairing marker after edit', dom.window.localStorage.getItem(PAIRED(A.id)) === null)
+
+  await mount({ desktop: false, paired: true, hosts: [A] })
+  const migratedMarker = dom.window.localStorage.getItem(PAIRED(A.id))
+  check('legacy no-credential marker binds to the observed endpoint without proving auth', migratedMarker.startsWith('[') && !mounted.container.textContent.includes('认证已确认'))
+  await setRows([changedSsh])
+  check('an old endpoint submission marker cannot suppress the new endpoint authentication attempt', requests.length === 1)
 
   console.log('5. Plain URL hosts stay manual; Web probes have their own limited gate')
   const plain = { ...A }
@@ -418,9 +456,45 @@ try {
   await probes()
   check('Web submits to its registered forwarded origin without polling for more tokens', iframeUrl.origin === A.url && iframeUrl.searchParams.get('token') === FAKE_TOKEN && requests.length === 1 && !storedValues().includes(FAKE_TOKEN))
 
+  await event(iframe, 'load')
+  check('iframe load cannot confirm cookie authentication after token submission', mounted.container.querySelector('[data-dsh-remote-pairing]').textContent.includes('已提交 token，认证未知') && !mounted.container.textContent.includes('认证已确认'))
+
   await mount({ desktop: false, paired: true, hosts: [A] })
   await probes()
   check('a previously paired Web host is not re-paired merely because the anonymous probe is 401', requests.length === 0)
+
+  console.log('6. Startup stages, escaped summary and explicit retry')
+  const failed = { ...A, tunnel: {
+    alive: true, ready: false, connecting: false,
+    stages: { ssh: 'connected', process: 'exited', dsh: 'offline' },
+    diagnostic: 'remote startup exited: <img src=x onerror=alert(1)>',
+  } }
+  await mount({ hosts: [failed] })
+  await navigate(frame(), 401)
+  await settings()
+  check('structured offline startup does not read credentials through an unready endpoint', requests.length === 0 && optionalButton('SSH 配对').disabled)
+  const stageText = () => mounted.container.querySelector('[data-dsh-remote-stages]').textContent
+  check('SSH connection is distinct from startup exit and DSH offline', stageText().includes('SSH：已连接') && stageText().includes('启动进程：已退出') && stageText().includes('DSH：离线'))
+  const summary = mounted.container.querySelector('[data-dsh-remote-diagnostic]')
+  check('startup diagnostic is visible text, never interpreted markup', summary.textContent.includes('<img src=x onerror=alert(1)>') && summary.querySelector('img') === null)
+  await probes()
+  await setRows([failed])
+  check('a live tunnel with failed startup never automatically retries', starts.length === 0 && optionalButton('重试启动') !== null)
+  await click('重试启动')
+  check('explicit startup retry invokes the existing start endpoint once', starts.length === 1 && starts[0] === `/api/remote-ssh/tunnels/${A.id}/start`)
+  await probes()
+  check('probe and render do not repeat explicit startup retry', starts.length === 1)
+  await setRows([{ ...A, tunnel: { alive: true, ready: false, connecting: false, stages: { ssh: 'connected', process: 'starting', dsh: 'waiting' } } }])
+  check('startup in progress remains distinct from waiting service, without retry action', stageText().includes('启动进程：启动中') && stageText().includes('DSH：等待就绪') && optionalButton('重试启动') === null)
+  await setRows([{ ...A, tunnel: { alive: true, ready: true, stages: { ssh: 'connected', process: 'external', dsh: 'ready' } } }])
+  check('external DSH readiness is not a claim that our startup process runs', stageText().includes('启动进程：外部进程') && stageText().includes('DSH：已就绪'))
+  await setRows([A])
+  check('legacy API preserves transport and readiness but leaves process unknown', stageText().includes('SSH：已连接') && stageText().includes('启动进程：未知') && stageText().includes('DSH：已就绪'))
+
+  await setRows([{ ...A, tunnel: { alive: true, ready: false, connecting: false } }])
+  check('legacy alive but not-ready tunnel exposes manual startup retry', optionalButton('重试启动') !== null)
+  await click('重试启动')
+  check('legacy startup retry calls start instead of stopping the live tunnel', starts.length === 2)
 
   console.log(`all ${checks} automatic SSH-pairing checks passed`)
 } catch (error) {
