@@ -300,11 +300,12 @@ try {
   check('a successful native document clears the in-memory token without persisting it', ![null, OLD_PAIRING_MARKER].includes(dom.window.localStorage.getItem(PAIRED(A.id))) && tokenInput().value === '' && !storedValues().includes(FAKE_TOKEN))
   await navigate(a, 401)
   await probes()
-  await click(B.name)
-  await ready()
-  await click(A.name)
-  await navigate(a, 401)
-  check('one automatic attempt stays consumed across probes and host round trips', requests.length === 1)
+  check('a new 401 after a confirmed pairing re-arms the automatic lookup', requests.length === 2 && requests[1].id === A.id)
+  await answer(1)
+  const renewedUrl = new URL(a.getURL())
+  check('the renewed token reaches the same forwarded origin', renewedUrl.origin === A.url && renewedUrl.searchParams.get('token') === FAKE_TOKEN)
+  await navigate(a, 200)
+  await finish(a)
 
   console.log('2. SSH failure is bounded and leaves an explicit retry and manual entry')
   await mount()
@@ -364,7 +365,7 @@ try {
   check('switching host before lookup resolves does not send its token to either guest', !ownLoads(switchA).some(row => row.url.includes(FAKE_TOKEN)) && !ownLoads(switchB).some(row => row.url.includes(FAKE_TOKEN)) && new URL(switchB.getURL()).origin === B.url)
   await click(A.name)
   await navigate(switchA, 401)
-  check('an ignored late result does not permit a second automatic attempt', requests.length === 1)
+  check('returning to a host with a fresh 401 retries the ignored lookup', requests.length === 2 && requests[1].id === A.id)
 
   await mount()
   const bouncedA = frame()
@@ -495,6 +496,28 @@ try {
   check('legacy alive but not-ready tunnel exposes manual startup retry', optionalButton('重试启动') !== null)
   await click('重试启动')
   check('legacy startup retry calls start instead of stopping the live tunnel', starts.length === 2)
+
+  console.log('7. SSH failures retry automatically after their cooldown')
+  const originalNow = Date.now
+  let clockOffset = 0
+  Date.now = () => originalNow() + clockOffset
+  try {
+    await mount()
+    const retryA = frame()
+    await navigate(retryA, 401)
+    await answer(0, { status: 502 })
+    await probes()
+    check('a failed lookup waits instead of looping on every probe', requests.length === 1)
+    clockOffset += 11000
+    await probes()
+    check('the failed lookup retries after its first backoff', requests.length === 2 && requests[1].id === A.id)
+    await answer(1, { token: 'fake-auto-retry-token' })
+    await navigate(retryA, 200)
+    await finish(retryA)
+    check('the automatic retry can confirm pairing', dom.window.localStorage.getItem(PAIRED(A.id)) !== null)
+  } finally {
+    Date.now = originalNow
+  }
 
   console.log(`all ${checks} automatic SSH-pairing checks passed`)
 } catch (error) {

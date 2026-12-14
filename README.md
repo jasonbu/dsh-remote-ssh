@@ -21,7 +21,7 @@ Fork 自 [hutao562/dsh-remote-dsh](https://github.com/hutao562/dsh-remote-dsh)�
 └────────────┬───────────────────────────────────────────────┘
              │ ssh -N -L 127.0.0.1:3100:127.0.0.1:3080 GPU01
              │ （读你的 ~/.ssh/config：ProxyJump/ProxyCommand 自动生效）
-   GPU01: 官方 dsh web（本插件以 peer 角色运行其中，经 nohup 拉起）
+   GPU01: 官方 dsh web（本插件以 peer 角色运行其中，经 systemd 或 nohup 拉起）
 ```
 
 ## 装
@@ -52,13 +52,30 @@ pnpm runtime set node 24 --global   # node 落在 pnpm 的 bin 里；旧版 pnpm
 > 不保证任意 DSH 发行版或原生依赖与该运行时兼容。shell 函数或 alias 不是稳定的后台入口，
 > 应让真实可执行的 dsh/node 出现在 PATH 上。
 
+**推荐：用 systemd --user 让远端 DSH 独立常驻**（登录 token 直接进 journal，本地断开不影响远端）：
+
 ```bash
-# 2. 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
+git clone <本仓库地址> ~/.dsh-remote-ssh
+bash ~/.dsh-remote-ssh/scripts/install-remote.sh
+```
+
+脚本会在被控端上：
+- 把 checkout 链接进当前 profile 的 `node_modules`，并把 peer 角色与 DSH 0.3.0-rc.2 的 systemd 桌面防护 patch 合并进 profile 的 `cordis.patch.yml`（不改动其他配置）；
+- 写入并启用 `dsh-web.service`，用远端登录 shell 启动 DSH（保留 rc 设置的 PATH、`VIRTUAL_ENV`、`HF_*` 等环境），stdout/stderr 全部进入 user journal，不再生成 `~/.dsh/remote-web.log`；
+- 停止同端口的旧 nohup 实例并清掉旧 bootstrap 日志，但保留 sessions、credentials、attachments 和 storages；
+- 修复 DSH 0.3.0-rc.2 全局 pnpm 安装中 `dsh-web` / `dsh-file-reference` 找不到 `zod` 的解析问题（把 pnpm store 里已有的 zod 4.6.6 暴露给 store link）。
+
+需要远端有 `python3` + PyYAML（脚本用它们合并 profile patch）。主机没有 `systemd --user` 时仍可按下面的手工源码方式使用。
+
+**不用 systemd、仍由本地插件经 ssh + nohup 拉起时：**
+
+```bash
+# 本插件以 peer 角色装入 web profile（源码方式，无需 pnpm）
 git clone <本仓库地址> ~/.dsh-remote-ssh
 #（克隆目标就是 ~/.dsh-remote-ssh 本身；用 tarball 则解压到该目录。
 #  注意：下面的符号链接必须指向含 package.json 的那一层，别多套一层目录）
-mkdir -p ~/.dsh/profiles/web ~/.dsh/profiles/node_modules
-ln -sfn ~/.dsh-remote-ssh ~/.dsh/profiles/node_modules/dsh-remote-ssh
+mkdir -p ~/.dsh/profiles/web ~/.dsh/profiles/web/node_modules
+ln -sfn ~/.dsh-remote-ssh ~/.dsh/profiles/web/node_modules/dsh-remote-ssh
 cat > ~/.dsh/profiles/web/package.json <<'EOF'
 {
   "name": "dsh-profile-web",
@@ -78,8 +95,9 @@ EOF
 
 远端不需要再装别的：`dsh web` 由本地插件经 ssh + `nohup` 拉起（官方命令
 `dsh web --port 3080 --no-open`，日志在远端 `~/.dsh/remote-web.log`）。经 ssh 拉起的进程
-继承 `SSH_CONNECTION`，DSH 自身的 SSH 检测会自动关闭远端面向桌面的功能——上游
-`docs/remote-host-setup.md` 的五组 patch 在这个模式下基本不再需要。
+继承 `SSH_CONNECTION`，DSH 自身的 SSH 检测会自动关闭远端面向桌面的功能。systemd 方式
+没有 `SSH_CONNECTION`，因此要让 `scripts/install-remote.sh` 写入 DSH 0.3 的桌面防护 patch
+（详见 `docs/remote-host-setup.md`）。
 
 ## 用
 
@@ -90,14 +108,20 @@ EOF
    也不把 token 已提交当成配对已确认。启动失败显示固定分类的脱敏摘要，不回传原始 rc 输出、
    SSH stderr 或日志；详细信息仍在远端日志。隧道仍存活但启动失败时可显式「重试启动」。
 3. **SSH 自动配对**：Desktop 沙箱视图的主文档确实返回同源 HTTP 401 后，插件用该主机
-   已登记的 SSH 别名，只读筛选 `~/.dsh/remote-web.log` 中含配对 URL 的行（最多回传 64 KiB），
+   已登记的 SSH 别名，只读查找该远端端口所属的登录链接（最多回传 64 KiB）：
+   若监听进程属于 `systemd --user` 服务，读取该 unit 的 journal；否则读取
+   `~/.dsh/remote-web.log`。自动识别监听端口的进程及其 user unit，不要求固定的 unit 名。
    不会因启动后普通日志很多而丢掉启动链接；取**匹配远端端口的最新配对 URL**
    中的 token，交给原来的本地转发地址换 Cookie。Web iframe 只在首次尚未配对且探测到认证页时
    自动尝试；已有配对标记的 Web 主机不会因 Host 的匿名探测返回 401 就重复配对。
-   - 每台主机的地址 / SSH 身份在当前本地界面生命周期内**最多自动尝试一次**；SSH 限时 10 秒，
-     不轮询日志。失败、切走或手动填写 token 后不连续重试，也不让迟到结果覆盖另一个主机。
+   - 自动读取是**单飞**的：同一主机同一时刻只有一个 SSH 读取在途；失败后按 10/20/40/60 秒
+     退避自动重试，SSH/隧道恢复或远端 DSH 重启后不需要人工再点。迟到的结果仍不会覆盖另一个
+     主机或较新的手动 token。
    - ⚙ 设置行的「**SSH 配对**」可显式重取（服务端有 10 秒冷却）；仍可粘贴 token / 完整 URL
-     后点「配对」。普通 URL 主机没有 SSH 自动读取；远端未把启动链接写到上述日志时仍需手动配对。
+     后点「配对」。普通 URL 主机没有 SSH 自动读取；远端必须让启动链接可被 SSH 读到：
+     systemd 用户服务走 journal，插件/`nohup` 拉起的进程走 `~/.dsh/remote-web.log`。
+     插件拉起的远端 DSH 会按端口用 `~/.dsh/remote-web-<port>.lock` 做 `flock`
+     单实例并追加到该日志。
    - token 只短暂存在内存，不存配置或 localStorage，不回显远端原始日志 / SSH 错误。
      敏感读取接口还需本地主控的 owner 身份认证，不能只凭回环访问。
    - Web 浏览器通常保留持久 Cookie；Desktop 当前 guest 分区只活到本地应用退出，因此重开后
@@ -193,7 +217,7 @@ ungrouped: [{ cwd, sessions }] }`。旧版控制器读 v6 载荷时忽略 `detai
 | | 上游 dsh-remote-dsh | 本 fork |
 |---|---|---|
 | 隧道 | 手动 `ssh -L` | 插件管理（启停/重连/端口分配） |
-| 远端拉起 | 无 | ssh + nohup（官方命令，无服务管理器） |
+| 远端拉起 | 无 | ssh + nohup；可选 `systemd --user` 安装脚本（journal token，独立于本地连接） |
 | 侧边栏 | 单行「远程」+ 整页接管 | 额外混排 `工作区 @ 主机` / 会话行 |
 | 会话直达 | 无 | `?rs-open=` 深链（peer client 半面） |
 | peer 载荷 | v5 匿名计数 | v6 + `detail`（可关） |
@@ -222,9 +246,10 @@ Single-package, two-role DSH plugin forked from hutao562/dsh-remote-dsh. Local r
 workspace row to fold/unfold its session rows, like the local workspace list; the row shows
 a session count and a state dot only when something is happening), whole-page takeover with
 `?rs-open=` session deep links, managed `ssh -N -L` tunnels (user-triggered start/stop,
-auto-reconnect while active), and remote `dsh web` bootstrap via ssh + `nohup` (official
-command, no service manager — the inherited `SSH_CONNECTION` makes DSH's own SSH detection
-disable the remote's desktop-facing features). The sidebar's panel list carries a scroll cap
+auto-reconnect while active), and remote `dsh web` bootstrap via ssh + `nohup` or the optional
+`systemd --user` installer (the nohup path inherits `SSH_CONNECTION`, so DSH's own SSH detection
+disables the remote's desktop-facing features; the systemd path applies the DSH 0.3 desktop
+guards explicitly and exposes the login token through the user journal). The sidebar's panel list carries a scroll cap
 and the fused rows hide in the collapsed rail, so the workspace region below can never be
 pushed out of the column. Peer role: v6 self-status (health, pending
 approvals, workspaces/sessions; `reportDetail: false` for counts-only) plus the deep-link

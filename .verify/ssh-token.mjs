@@ -134,7 +134,11 @@ check('oversized captured logs are rejected rather than scanned', parseSshPairin
 check('invalid registered ports fail closed', parseSshPairingToken(launched(), '3080') === undefined && parseSshPairingToken(launched(), 0) === undefined)
 
 console.log('2. fixed read-only command and injectable capture')
-check('command filters token URLs before bounding the fixed log output', remoteTokenCommand() === `LC_ALL=C grep -aE 'https?://.*[?&]token=' "$HOME/.dsh/remote-web.log" | tail -c 65536`)
+check('command reads the systemd user journal and falls back to the bounded log',
+  remoteTokenCommand().includes('journalctl --user') && remoteTokenCommand().includes('$HOME/.dsh/remote-web.log')
+  && remoteTokenCommand().includes('tail -c 65536'))
+check('command binds the journal probe to the registered remote port',
+  remoteTokenCommand(4000).includes('RS_PORT=4000') && remoteTokenCommand(4000).includes('127.0.0.1:$RS_PORT'))
 check('command does not launch or rewrite the remote', !/\bnohup\b|\bdsh\s+web\b|>>|\bcat\b/u.test(remoteTokenCommand()))
 // Run only the fixed read command locally, against synthetic logs; never SSH.
 // A long-running remote can have megabytes of ordinary output after its URL.

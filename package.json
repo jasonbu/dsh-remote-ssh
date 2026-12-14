@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-ssh",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DeepSeek Harness plugin: fused remote workspaces in the local sidebar (code-repo-all @ GPU01), managed ssh -N -L tunnels with nohup remote bootstrap, whole-page takeover with session deep links, and a peer role reporting health / approvals / workspaces. 单插件双角色的远程 DSH 融合入口。",
   "type": "module",
   "license": "MIT",
@@ -38,6 +38,7 @@
   "files": [
     "lib",
     "docs",
+    "scripts",
     "cordis.patch.yml",
     "README.md"
   ],
